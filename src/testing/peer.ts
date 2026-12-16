@@ -140,6 +140,10 @@ export type FakePeerOptions = {
   greeting?: "held" | "resume";
   /** turnOutcome's answer, or "held" to leave it for `respond`; `setOutcome` changes it. */
   outcome?: Outcome | "held";
+  /** Milliseconds deleteThread waits after closing the thread's sockets before
+   * it drops the thread from the roster and answers, as Rook removes the
+   * thread's storage in between; by default it does both at once. */
+  rosterLag?: number;
   /** The last turn's error, which a stream-resume request replays as Think does;
    * without it the peer answers that no stream exists. */
   terminal?: string;
@@ -419,9 +423,13 @@ export async function fakePeer(options: FakePeerOptions = {}) {
         deleted.add(threadId);
         for (const [conversation, id] of conversationThreads)
           if (id === threadId) conversation.close();
-        state.threads = state.threads.filter(({ id }) => id !== threadId);
-        publish(state);
-        answer(socket, call.id, null);
+        const forget = () => {
+          state.threads = state.threads.filter(({ id }) => id !== threadId);
+          publish(state);
+          answer(socket, call.id, null);
+        };
+        if (options.rosterLag) setTimeout(forget, options.rosterLag);
+        else forget();
       }
       if (call.method === "renameThread") {
         const [threadId, title] = z.tuple([z.string(), z.string()]).parse(call.args);

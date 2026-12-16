@@ -1,6 +1,7 @@
 // `rook ask`, `run` and `stop`: how the packed CLI submits and controls work
 // in Chrome through the fake peer.
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { MessageType, type OutgoingMessage } from "agents/chat";
 import { expect, it, vi } from "vitest";
 import { events, fakePeer, THREAD } from "./testing/peer";
@@ -229,7 +230,16 @@ it.each(["timeout", "signal"] as const)(
       );
       await expect.poll(() => peer.calls.map(({ call }) => call.method)).toEqual(["runAutomation"]);
       await expect.poll(() => peer.conversations.size).toBe(1);
-      if (reason === "signal") running.child.kill("SIGTERM");
+      if (reason === "signal") {
+        // The peer sends the execution id before adding the socket. As in
+        // publishState, wait for a round trip after that frame before interrupting.
+        const [observer] = peer.conversations;
+        if (!observer) throw new Error("The execution observer disconnected");
+        const pong = once(observer, "pong");
+        observer.ping();
+        await pong;
+        running.child.kill("SIGTERM");
+      }
       const result = await running.result;
       const exit = reason === "timeout" ? 124 : 143;
       expect(result, result.stderr).toMatchObject({ code: exit, signal: null });

@@ -125,25 +125,28 @@ it("rename against a Rook that predates renameThread exits 5 asking for an updat
   }
 });
 
-it("rm ends another process's wait on that thread as stopped", async () => {
-  // Keep the status RPC in flight when the deleting process closes the socket.
-  const peer = await fakePeer({ outcome: "held" });
-  try {
-    const waiting = peer.start("wait", THREAD, "--timeout", "0");
-    await expect.poll(() => peer.calls.map(({ call }) => call.method)).toContain("turnOutcome");
-    const removed = await peer.start("rm", THREAD).result;
-    expect(removed, removed.stderr).toMatchObject({ code: 0, signal: null });
-    const result = await waiting.result;
-    expect(result).toMatchObject({
-      code: 6,
-      signal: null,
-      stdout: "",
-      stderr: expect.stringContaining("stopped: the thread was deleted\n"),
-    });
-  } finally {
-    await peer.close();
-  }
-});
+it.each([0, 300])(
+  "rm ends another process's wait as stopped (roster lag %s ms)",
+  async (rosterLag) => {
+    // The socket can close before storage cleanup and the next roster publication.
+    const peer = await fakePeer({ outcome: "held", rosterLag });
+    try {
+      const waiting = peer.start("wait", THREAD, "--timeout", "0");
+      await expect.poll(() => peer.calls.map(({ call }) => call.method)).toContain("turnOutcome");
+      const removed = await peer.start("rm", THREAD).result;
+      expect(removed, removed.stderr).toMatchObject({ code: 0, signal: null });
+      const result = await waiting.result;
+      expect(result).toMatchObject({
+        code: 6,
+        signal: null,
+        stdout: "",
+        stderr: expect.stringContaining("stopped: the thread was deleted\n"),
+      });
+    } finally {
+      await peer.close();
+    }
+  },
+);
 
 it("wait reports a connection error when the closed thread remains in the roster", async () => {
   const peer = await fakePeer({ outcome: "held" });
