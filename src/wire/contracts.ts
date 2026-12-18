@@ -123,6 +123,7 @@ export type RookDirectory = {
       text: string;
       files?: FileUIPart[];
       origin?: "user" | "setup";
+      workingContextPath?: string;
     },
   ): Promise<void>;
   /** False when `messageId` was already submitted. */
