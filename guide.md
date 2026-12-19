@@ -8,32 +8,33 @@ rook ask "Open the team wiki and list next week's on-call rotation"
 
 stdout is Rook's reply as the user sees it in the side panel: its text, then a `file: <path>` line for each image or file it sent, saved under `~/.rook/files/<thread>/`. stderr carries `thread <id> on <email>` and the next command to run. The first command starts `rook serve` and opens Chrome, or Rook's Chrome Web Store page if Rook isn't installed; what only the user can do, stderr spells out.
 
-| Exit | Meaning                                 |
-| ---- | --------------------------------------- |
-| 0    | done                                    |
-| 1    | failed; stderr says why                 |
-| 2    | usage; stderr says what to fix          |
-| 3    | needs the user (a sign-in…)             |
-| 4    | token mismatch; restart `rook serve`    |
-| 5    | Rook not reachable yet; stderr says why |
-| 6    | stopped                                 |
-| 124  | still running: `rook wait <id>`         |
+When a noninteractive call times out, the work continues in Chrome. Run
+`rook wait <id>` while the status is still running. See **Exit status** below.
+`--timeout` bounds the wait. Give a duration such as `2m`, bare seconds, or
+`0` to wait indefinitely. A reply without text or files counts as failed.
+Redirect to separate files per call (`> reply.txt 2> err.txt`) or set
+`set -o pipefail` before piping to `tee` to keep the exit status.
 
-Without a terminal, `rook ask` and `rook wait` return 124 after 100 seconds, inside a tool call's time limit; the run goes on in Chrome. `--timeout` takes `700ms`, `30s`, `2m` or `1h` (a bare number is seconds) and `0` waits indefinitely; it bounds only the waiting, never Rook's work. A reply with no text and no files counts as failed. To keep output and the exit status, redirect to files (`> reply.txt 2> err.txt`) or `set -o pipefail` before `| tee`, with a new file per call.
-
-- `rook ask --thread <id> "…"` follows up in a thread; on a working thread it runs after the current turn. It streams and reports only that message's own turn and ends when that turn does, exit 6 if a stop skipped it; a later message's turn or human wait is not its own. `--id <uuid>` makes an ask safe to repeat; `--detach` prints the id and returns. stderr says whether the message started, runs after the current turn, or was already submitted under that `--id`.
+- `rook ask --thread <id> "…"` follows up in a thread; on a working thread it runs after the current turn. It streams and reports only that message's own turn and ends when that turn does, reporting stopped if a stop skipped it; a later message's turn or human wait is not its own. `--id <uuid>` makes an ask safe to repeat; `--detach` prints the id and returns. stderr says whether the message started, runs after the current turn, or was already submitted under that `--id`.
 - `rook show <id>` prints the thread as the user sees it, even mid-turn, `--tools` with its tool calls and their errors; stderr then says if it is still running, needs the user, stopped or failed, and why it failed. `rook stop <id>` ends the current turn or script and skips messages queued behind it; stderr says whether anything was running.
 - To redirect a working thread, `rook stop <id>`, then `rook ask --thread <id> "…"`: the thread keeps what it had read and done.
 - `rook wait`, `show` and `stop` find a thread id in every connected profile; no `--profile` needed.
 - After a failure, `rook ask --thread <id> "Summarize what you did and found, as text only"` recovers the work.
-- `rook rename <id> TITLE` sets a thread's title in the user's list, 1 to 48 characters. `rook rm <id>…` deletes threads, working ones too, as the side panel's delete does. Your threads sit in the user's list beside theirs: remove one that was only scratch for your task once you have what you need, and keep one the user will want to read or continue.
-- After 3, `rook wait <id> --wait-human` waits for the user.
+- `rook rename <id> TITLE` sets a thread's title in the user's list. `rook rm <id>…` deletes threads, working ones too, as the side panel's delete does. Your threads sit in the user's list beside theirs: remove one that was only scratch for your task once you have what you need, and keep one the user will want to read or continue.
+- When Rook needs a person, `rook wait <id> --wait-human` waits for the user.
 
 ## Profiles
 
-With one profile connected, every command uses it. With several, a command exits 2 listing their emails: ask the user which, then pass `--profile <email>` on every `rook` call for the rest of the session (or set `ROOK_PROFILE`). When that Chrome profile isn't open, rook opens it, or the Web Store if Rook isn't there. `rook ls` lists every Chrome profile and whether Rook is connected or installed in it, opening nothing; `rook ps` lists threads, and its `updatedAt` is when a thread's status last changed, not its latest activity.
+Use `rook ls` to inspect profiles without opening Chrome. When several are
+connected, ask which to use and pass `--profile <email>` or set `ROOK_PROFILE`.
+Rook can open a closed profile or its Web Store page. `rook ps` lists threads.
+Its `updatedAt` records a status change, which can predate the last activity.
 
-Several agents can use one Rook at once. Each keeps its own thread and passes `--thread <id>` to stay in it, and all of them share one `rook serve`. That needs no configuring while they share one home and port; an agent given its own `HOME` or `ROOK_HOME` holds another token and gets exit 4. `rook rm` matches id prefixes across every profile, so pass your own full thread id. Exit 5 saying to update every installed `rook` means an older copy keeps replacing `rook serve`: tell the user. `rook serve` keeps the environment of whichever process started it. When several agents start with Chrome closed, one opens it and the rest print `another rook is opening Chrome` and wait for it.
+Agents sharing a home and port use the same `rook serve`. Give each agent
+its own thread and use the full ID with `rook rm` because prefixes match
+across profiles. A different `HOME` or `ROOK_HOME` can cause a token mismatch.
+The daemon inherits its starter's environment. If older clients keep
+replacing it, tell the user to update every installed copy.
 
 ## The workspace
 
@@ -45,25 +46,13 @@ base64 < chart.png | rook bash 'base64 -d > /tmp/chart.png'
 rook bash 'base64 /tmp/report.pdf' | base64 -d > report.pdf
 ```
 
-```
-/
-├── SOUL.md                  who Rook is and works for
-├── WORKING.md               its live plan and open obligations
-├── memory/MEMORY.md         durable memory, shared by every thread
-├── skills/<name>/SKILL.md   its skills, with scripts/ and lib/
-├── automations/*.ts         saved jobs; `rook run` takes these
-├── sites/<host>/            what it knows about each site
-│   ├── NOTES.md
-│   ├── scripts/<name>.ts    code that worked there
-│   └── runs/<name>/         each run's args, outcome, logs
-├── executions/              run records: results/, logs/, traces; kept 30 days
-├── correspondence/          drafts awaiting review
-├── uploads/<thread>/        files attached to a thread
-├── mounts/<name>/           real folders on the user's disk; writes are real
-└── tmp/                     scratch
-```
+Use `rook bash 'ls -la /'` to discover this profile's workspace. Start with
+`/WORKING.md` for open obligations or `/sites/<host>/` for prior work on a
+site. Memory and skills are shared across threads. Stage drafts under
+`/correspondence`. Writes under `/mounts` can change real files on the
+user's disk. Copy important results out of `/executions` before they expire.
 
-- just-bash builtins (grep, sed, awk, jq, find, rg, base64…; `help` lists them). No network, git, node or python. 30 seconds per script, then exit 124.
+- Run `rook bash 'help'` to discover the available shell builtins. Scripts have a time limit and no network, git, node or python. The command returns the script's own exit status.
 - Stdin is read only from a shell pipe or file; with nothing piped, add `< /dev/null` if it waits.
 
 ## Code
@@ -81,31 +70,7 @@ TS
 rook run /automations/page-info.ts --args '{"url":"https://example.com/"}'
 ```
 
-- stdout is the returned value as JSON; stderr has `execution <id>`, the `console.log` lines and saved file paths. A throw or type error exits 1; `rook stop <thread>` makes it exit 6.
+- stdout is the returned value as JSON; stderr has `execution <id>`, the `console.log` lines and saved file paths. A throw or type error reports failure. `rook stop <thread>` reports a stopped run.
 - Globals: `browser`, `workspace`, `ai`, `mcp`, `human` and more. `browser.getTab({ url })` returns `{ page, tabId }`, a Playwright page in the user's Chrome; it reuses a tab at that URL or opens one without waiting for load.
 - A run without `--thread <id>` gets a thread of its own, removed once the run ends; its record stays under `/executions`.
-- `rook run` waits however long the script takes. With `--timeout` it exits 124 and names the record, `/executions/results/<id>.trace.json`, that gets the script's status, result and logs when it ends. Read that record to follow the run, since `rook wait` follows a prompt's turn; the run's thread stays, so `rook stop <thread>` still reaches it.
-
-## Tools
-
-Open pages can register WebMCP tools, and the user can connect MCP servers to Rook. `rook tools` lists both, a line per tool: its name, where it is (`tab <id> <url>` or `server <id>`) and what it does. `rook call` runs one the way Rook's own code does, without a prompt:
-
-```bash
-rook tools
-rook call search_issues --tab 1234 --args '{"query":"login bug"}'
-```
-
-- stdout is the result's text, then a `file: <path>` line for each image or resource, saved under `~/.rook/files/`; a resource the tool only links to prints its URI there. A tool that reports an error exits 1 with its text on stderr.
-- A name on more than one tab or server exits 2 saying where; pass `--tab <id>` or `--server <id>`.
-
-## Model
-
-A selected profile with no model gets what Codex here uses, through `rook serve`, before its first action; stderr says so. Listing profiles or threads does not change models. A model chosen in the side panel or set by policy stays.
-When the user asks for another, `rook model` lists each profile's, `rook model codex` or `rook model url` sets it after one test request that fails with the upstream's status and body, and `rook model off` takes profiles off serve; `rook model codex -h` and `rook model url -h` list their flags.
-A variable for `--header-env` must be in `rook serve`'s environment.
-
-## Notes
-
-- `rook ask`, `rook run`, `rook call` and `rook bash` act as the user, and writes under `/mounts` are real.
-- In a sandbox, `rook` needs 127.0.0.1:7391, write access to `~/.rook`, and to start `rook serve` on first use.
-- `--json` prints NDJSON. `ask` starts with a `run.started` line (`new`, `queued`, `repeat`, `message`: its submission id), streams a `message` line per text and a `tool` line (`name`) per tool call, and with `--detach` prints only that first line; `ask` and `wait` print a `needs_human` line (`reason`, `tab`, `expiresAt`) when the thread waits for the user and end with a `result` line (`status`, `exit`, `text`, `files`), after an `error` line with Rook's reason when it failed, `run` with an `execution` line, `show` prints a `message` line per message and a last `status` line (`status`, `detail`), `tools` a line per tool with its `inputSchema`, `call` the tool's MCP result, and `ls`, `ps`, `stop` (with `wasRunning`), `rm` and `rename` a line per row. When `rook` itself fails, the last line is an `error` with `exit`.
+- `rook run` waits for completion unless you set `--timeout`. If the wait expires, follow the trace path on stderr for the status, result and logs. An early timeout can precede the trace ID. The thread remains available to `rook stop <thread>`. Use `rook wait` only for prompt turns.

@@ -40,12 +40,6 @@ it("answers with what the side panel shows of the last reply: its text and files
   expect(reply(messages.slice(0, 3))).toEqual({ text: "", files: [] });
 });
 
-it("lists every exit code in the guide's table", () => {
-  const guide = readFileSync(new URL("../guide.md", import.meta.url), "utf8");
-  const table = [...guide.matchAll(/^\| (\d+) +\|/gmu)].map(([, code]) => Number(code));
-  expect(table.toSorted((a, b) => a - b)).toEqual(Object.values(EXIT).toSorted((a, b) => a - b));
-});
-
 it("installs a skill that names no version, so no copy of it goes stale", () => {
   const skill = readFileSync(new URL("../skills/rook-browser/SKILL.md", import.meta.url), "utf8");
   expect(skill).toContain("`rook guide`");

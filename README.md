@@ -19,7 +19,7 @@ Add Rook to Chrome from the [Chrome Web Store](https://chromewebstore.google.com
 
 The skill is a short entry point that names no version: it sends the agent to `rook guide`, which prints the instructions for the `rook` it is running.
 
-`rook` needs Node.js 22.19 or later and Google Chrome.
+Install Google Chrome and a Node.js version supported by [the CLI package](package.json) (`engines.node`).
 
 ## Model
 
@@ -36,9 +36,27 @@ rook model off            # no model from rook serve
 
 ## Threads
 
-Each `rook ask` works in a thread in Rook's side panel. `rook ask --thread <id>` follows up there; on a working thread it runs after the current turn, and `rook stop <id>` ends that turn and skips messages queued behind it. A follow-up follows its own message, not the thread: it streams and reports only that message's turn and ends when that turn does, `stopped` when a stop skipped it, and a later message's turn or human wait is not its own. Against a Rook older than the CLI it follows the thread as `rook wait` does. `rook wait`, `show` and `stop` find a thread in every connected profile, and `rook show` works mid-turn, ending on stderr with whether the thread is still running, needs the user, stopped or failed, and why it failed. `rook ask` says on stderr whether its message started, was queued behind the current turn or repeats an earlier `--id`, and `rook stop` whether anything was running. With `--json`, `ask` starts with a `run.started` line and streams `message` and `tool` lines before its `result`, and `show` ends with a `status` line. `rook ps` lists threads, `rook rename <id> TITLE` sets one's title and `rook rm <id>…` deletes them, working or not, as the side panel's delete does. `rook rm` matches an id prefix across every connected profile, so pass the full id. A `rook run` without `--thread` removes its thread once the run has ended, and its record stays under `/executions` in Rook's workspace; if the CLI stops waiting first, it exits 124 on `--timeout` and 130 on Ctrl-C (143 on SIGTERM), the thread stays and `rook stop <thread>` still reaches the run. With `OTEL_TRACES_EXPORTER=otlp` and `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) set, the CLI exports its own spans over OTLP/HTTP, protobuf unless `OTEL_EXPORTER_OTLP_PROTOCOL` is `http/json`, as children of a valid `TRACEPARENT` and without error messages.
+Use `rook ask --thread <id>` for follow-ups. A busy thread queues the message.
+The CLI reports when that message finishes, even if more work follows. Older
+extensions may report the entire thread's status. `rook stop <id>` ends the
+active turn and skips queued messages.
 
-Several agents can share one Rook. Each keeps its own thread by passing `--thread <id>`, and all of them go through one `rook serve` with nothing to configure as long as they share one home and relay port: an agent given its own `HOME` or `ROOK_HOME` holds another token and gets exit 4. That daemon keeps the environment of whichever process started it, which is where the variables a `rook model url` header reads must be. It also takes turns among them: concurrent `~/.rook/model.json` updates never lose one, and when several agents start with Chrome closed, one opens it. Exit 5 saying to update every installed `rook` means an older installed copy keeps replacing the daemon.
+Use `rook ps` to find threads and `rook show <id>` to check progress. Thread
+commands search connected profiles. Use the full ID when deleting a thread
+with `rook rm`, which also deletes active work.
+
+A standalone `rook run` normally removes its temporary thread when it finishes.
+If the CLI stops waiting first, the thread stays available to `rook stop`.
+Use `rook guide` for exit statuses and recovery, and each command's `--help`
+for options.
+
+Agents sharing a home and relay port can use one `rook serve` with separate
+threads. A different `HOME` or `ROOK_HOME` can cause a token mismatch.
+The daemon inherits its starter's environment, including variables used by
+model header commands. If older clients keep replacing it, update every copy.
+
+For command traces, set `OTEL_TRACES_EXPORTER=otlp` and an OTLP/HTTP endpoint.
+A valid `TRACEPARENT` connects the CLI and submitted work.
 
 ## Verify a release
 

@@ -5,8 +5,10 @@ export default defineConfig({
     tasks: {
       build: {
         command: "vp exec -- vp pack",
-        input: [{ auto: true }, "!bin/**"],
-        output: ["bin/**"],
+        cache: {
+          input: [{ auto: true }, "!bin/**"],
+          output: ["bin/**"],
+        },
       },
     },
   },

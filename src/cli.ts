@@ -673,6 +673,17 @@ const shipped = Effect.fnUntraced(function* (path: string) {
   return yield* fs.readFileString(fileURLToPath(new URL(`../${path}`, import.meta.url)));
 });
 
+const exitMeanings = {
+  [EXIT.done]: "done",
+  [EXIT.failed]: "failed, see stderr",
+  [EXIT.usage]: "usage error, see stderr",
+  [EXIT.needsHuman]: "needs the user (for example, to sign in)",
+  [EXIT.token]: "token mismatch, restart `rook serve`",
+  [EXIT.unavailable]: "Rook unreachable, see stderr",
+  [EXIT.stopped]: "stopped",
+  [EXIT.running]: "still running, use `rook wait <id>` for a prompt turn",
+} satisfies Record<(typeof EXIT)[keyof typeof EXIT], string>;
+
 // The guide is read from this package, never from an installed skill, so what
 // an agent follows is always the version it runs.
 const guide = Command.make(
@@ -680,8 +691,19 @@ const guide = Command.make(
   {},
   Effect.fn("rook.guide")(function* () {
     const output = yield* CliSession;
+    const rows = Object.entries(exitMeanings).map(([code, meaning]) => `| ${code} | ${meaning} |`);
     yield* output.stdout(
-      `# rook guide (rook ${packageJson.version})\n\n${yield* shipped("guide.md")}`,
+      [
+        `# rook guide (rook ${packageJson.version})`,
+        "",
+        yield* shipped("guide.md"),
+        "## Exit status",
+        "",
+        "| Exit | Meaning |",
+        "| ---- | ------- |",
+        ...rows,
+        "",
+      ].join("\n"),
     );
   }),
 ).pipe(Command.withDescription("Print the agent guide for this version of rook"));

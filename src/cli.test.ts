@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { z } from "zod";
 import packageJson from "../package.json" with { type: "json" };
+import { EXIT } from "./command";
 import { freePort, stopServe } from "./testing/daemon";
 import { rookBinary, rookEnv, rookPackage, stubBrowsers, watchdogMs } from "./testing/peer";
 
@@ -102,9 +103,9 @@ it("shows commands on help and returns usage status when no command was supplied
 it("prints this version's guide and the skill that points at it from the standalone package layout", async () => {
   const guide = await cli(["guide"]);
   expect(guide).toMatchObject({ code: 0, signal: null, stderr: "" });
-  expect(guide.stdout).toBe(
-    `# rook guide (rook ${packageJson.version})\n\n${await readFile(join(directory, "guide.md"), "utf8")}`,
-  );
+  expect(guide.stdout).toContain(`# rook guide (rook ${packageJson.version})`);
+  expect(guide.stdout).toContain(await readFile(join(directory, "guide.md"), "utf8"));
+  expect(guide.stdout).toContain(`| ${EXIT.running} | still running`);
   const skill = await cli(["skill", "print"]);
   expect(skill).toMatchObject({ code: 0, signal: null, stderr: "" });
   expect(skill.stdout).toBe(

@@ -1,6 +1,6 @@
 {
   "name": "@mcp-b/rook",
-  "version": "1.1.1358",
+  "version": "1.1.1372",
   "description": "Hand web work, files and bash to Rook, the browser agent in your own Chrome profiles.",
   "keywords": [
     "agent-skills",
@@ -57,8 +57,8 @@
     "just-bash": "https://github.com/WebMCP-org/just-bash/releases/download/rook-native-mounts-2e70eea11e4e/just-bash-3.4.2.tgz",
     "smol-toml": "1.9.1",
     "typescript": "5.9.3",
-    "vite-plus": "0.3.1",
-    "vitest": "4.1.11",
+    "vite-plus": "1.10.0",
+    "vitest": "5.1.2",
     "ws": "8.22.0",
     "zod": "4.6.5"
   },
