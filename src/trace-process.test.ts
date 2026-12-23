@@ -3,7 +3,7 @@
 import type { IncomingMessage } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { fakePeer } from "./testing/peer";
+import { fakePeer, submissionParent } from "./testing/peer";
 import { standIn } from "./testing/daemon";
 
 const TRACE = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -101,7 +101,7 @@ it("run exports its span under the caller's, and Rook's trace hangs from it", as
     const exported = spans(otlp.posts);
     const span = exported.find(({ name }) => name === "rook.run");
     expect(span).toMatchObject({ traceId: TRACE, parentSpanId: CALLER });
-    const [sent] = traced.calls.map(({ traceparent }) => traceparent);
+    const [sent] = traced.calls.map(submissionParent);
     expect(sent).toBe(`00-${TRACE}-${span!.spanId}-01`);
     // A traced run removes its thread like any other; Rook delivers the
     // conversation's pending telemetry before deleting it.
@@ -121,7 +121,7 @@ it("exports protobuf when no protocol is set", async () => {
     expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
     expect(otlp.posts.map(({ contentType }) => contentType)).toEqual(["application/x-protobuf"]);
     // Without a caller, Rook's spans join the trace the CLI's span starts.
-    expect(peer.calls[0]!.call.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(submissionParent(peer.calls[0]!.call)).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
   } finally {
     await peer.close();
     await otlp.close();
@@ -204,7 +204,7 @@ it.each([
     for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
     const result = await peer.start("ask", "hello", "--detach").result;
     expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
-    expect(peer.calls[0]!.call.traceparent).toBe(process.env.TRACEPARENT);
+    expect(submissionParent(peer.calls[0]!.call)).toBe(process.env.TRACEPARENT);
     expect(otlp.posts).toEqual([]);
   } finally {
     await peer.close();

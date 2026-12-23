@@ -48,16 +48,14 @@ export class RookConfig extends Context.Service<
   /** The trace context ask and run send to Rook: the command's own span while
    * it is exported, so Rook's spans hang from one the collector receives;
    * otherwise the caller's TRACEPARENT unchanged. */
-  static readonly traceContext = Effect.gen(function* () {
+  static readonly traceArguments = Effect.gen(function* () {
     const { trace } = yield* RookConfig;
     const span = yield* Effect.option(Effect.currentSpan);
-    if (
-      (yield* Effect.tracer) === Tracer.nativeTracer ||
-      Option.isNone(span) ||
-      !span.value.sampled
-    )
-      return trace && { traceparent: trace.traceparent };
-    return { traceparent: HttpTraceContext.toHeaders(span.value).traceparent! };
+    const traceparent =
+      (yield* Effect.tracer) !== Tracer.nativeTracer && Option.isSome(span) && span.value.sampled
+        ? HttpTraceContext.toHeaders(span.value).traceparent
+        : trace?.traceparent;
+    return traceparent ? ([{ traceparent }] as const) : ([] as const);
   });
 
   static readonly layer = Layer.effect(

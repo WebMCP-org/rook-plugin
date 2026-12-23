@@ -218,34 +218,37 @@ it("ls with a --profile that names no profile fails as a usage error", async () 
   }
 });
 
-it("show prints a thread mid-turn, that it is running, and a failed tool call's error", async () => {
-  const peer = await fakePeer({ greeting: "resume", outcome: "running" });
-  try {
-    peer.messages.push({
-      id: "tools",
-      role: "assistant",
-      parts: [
-        {
-          type: "tool-execute",
-          toolCallId: "call",
-          state: "output-error",
-          input: {},
-          errorText: `${"x".repeat(250)}\nat stack`,
-        },
-      ],
-    });
-    const result = await peer.start("show", THREAD, "--tools").result;
-    expect(result, result.stderr).toMatchObject({
-      code: 0,
-      signal: null,
-      stdout: `## you\n\nhello\n\n## rook\n\nFinished.\n\n## rook\n\n· execute output-error: ${"x".repeat(200)}\n\n`,
-      stderr: `still running: rook wait ${THREAD}   stop: rook stop ${THREAD}\n`,
-    });
-    expect(methodsOf(peer)).toEqual(["getMessages", "turnOutcome"]);
-  } finally {
-    await peer.close();
-  }
-});
+it.each(["resume", "none"] as const)(
+  "show reads a running thread and tool error with the stream greeting %s",
+  async (greeting) => {
+    const peer = await fakePeer({ greeting, outcome: "running" });
+    try {
+      peer.messages.push({
+        id: "tools",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-execute",
+            toolCallId: "call",
+            state: "output-error",
+            input: {},
+            errorText: `${"x".repeat(250)}\nat stack`,
+          },
+        ],
+      });
+      const result = await peer.start("show", THREAD, "--tools").result;
+      expect(result, result.stderr).toMatchObject({
+        code: 0,
+        signal: null,
+        stdout: `## you\n\nhello\n\n## rook\n\nFinished.\n\n## rook\n\n· execute output-error: ${"x".repeat(200)}\n\n`,
+        stderr: `still running: rook wait ${THREAD}   stop: rook stop ${THREAD}\n`,
+      });
+      expect(methodsOf(peer)).toEqual(["getMessages", "turnOutcome"]);
+    } finally {
+      await peer.close();
+    }
+  },
+);
 
 it("saves a thread's reply files under names that never replace one another", async () => {
   const peer = await fakePeer({ outcome: "completed" });
@@ -320,8 +323,8 @@ it("names the profiles it searched for a thread id it did not find", async () =>
 
 const FAILURE = "Failed to process successful response";
 
-it("show says why the thread's last turn failed, in text and JSON", async () => {
-  const peer = await fakePeer({ outcome: "error", terminal: FAILURE });
+it("show says why the thread's last turn failed even after a no-stream greeting", async () => {
+  const peer = await fakePeer({ greeting: "none", outcome: "error", terminal: FAILURE });
   try {
     const result = await peer.start("show", THREAD).result;
     expect(result, result.stderr).toMatchObject({

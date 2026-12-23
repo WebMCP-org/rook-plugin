@@ -1,11 +1,5 @@
-import {
-  AgentClient,
-  AgentCallTimeoutError,
-  AgentConnectionClosedError,
-  type AgentClientOptions,
-  type CallOptions,
-} from "agents/client";
-import type { useAgent, UseAgentOptions } from "agents/react";
+import { AgentClient, type AgentClientOptions } from "agents/client";
+import type { UseAgentOptions } from "agents/react";
 import {
   AGENT_CALL_TIMEOUT_MS,
   AGENT_CLASS_NAME,
@@ -13,6 +7,7 @@ import {
   CONVERSATION_AGENT_CLASS_NAME,
   type RookConversation,
   type RookDirectory,
+  type SubmissionTrace,
 } from "./wire/contracts";
 
 /** Native options with the host's explicit connection deadline. */
@@ -84,12 +79,19 @@ export async function inspectSubmission(
   }
 }
 
-export async function startThread<State>(
-  root: AgentClient<RookDirectory, State> | ReturnType<typeof useAgent<RookDirectory, State>>,
+// Both Agents clients reject an in-flight RPC with a plain Error on close.
+export function isConnectionClosed(error: unknown): boolean {
+  return error instanceof Error && error.message === "Connection closed";
+}
+
+export async function startThread(
+  root: Pick<AgentClient, "identified" | "readyState" | "OPEN"> & {
+    stub: Pick<RookDirectory, "startThread">;
+  },
   connection: RookConnection,
   threadId: string,
   input: Parameters<RookDirectory["startThread"]>[1],
-  options?: CallOptions,
+  trace?: SubmissionTrace,
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
@@ -97,12 +99,15 @@ export async function startThread<State>(
   // identified socket. A lost response is reconciled by reading, never sending.
   if (!root.identified || root.readyState !== root.OPEN) throw new Error("Rook is reconnecting");
   try {
-    await root.call("startThread", [threadId, input], options);
+    if (trace) await root.stub.startThread(threadId, input, trace);
+    else await root.stub.startThread(threadId, input);
   } catch (error) {
     // The pinned Agents client rejects transmitted calls with this close error
     // or its RPC deadline. Server refusals should reach the caller intact.
-    if (!(error instanceof AgentConnectionClosedError) && !(error instanceof AgentCallTimeoutError))
-      throw error;
+    const timeout =
+      error instanceof Error &&
+      /^RPC call to startThread timed out after \d+ms$/u.test(error.message);
+    if (!isConnectionClosed(error) && !timeout) throw error;
     const submission = { threadId, submissionId: threadId };
     try {
       if (await inspectSubmission(connection, submission, signal)) return;

@@ -115,6 +115,9 @@ export type RookDirectoryState = {
   managedPolicy: { modelBaseUrl?: string; modelId?: string } | null;
 };
 
+/** Optional W3C parent for a traced submission or automation. */
+export type SubmissionTrace = { traceparent: string };
+
 export type RookDirectory = {
   /** Mints the conversation the caller named around its first message. */
   startThread(
@@ -125,13 +128,20 @@ export type RookDirectory = {
       origin?: "user" | "setup";
       workingContextPath?: string;
     },
+    trace?: SubmissionTrace,
   ): Promise<void>;
   /** False when `messageId` was already submitted. */
-  submitMessage(threadId: string, messageId: string, text: string): Promise<boolean>;
+  submitMessage(
+    threadId: string,
+    messageId: string,
+    text: string,
+    trace?: SubmissionTrace,
+  ): Promise<boolean>;
   runAutomation(
     threadId: string,
     path: string,
     args?: McpToolInput,
+    trace?: SubmissionTrace,
   ): Promise<WorkspaceExecutionResult>;
   /** Removes the thread and its conversation; run traces under /executions stay. */
   deleteThread(id: string): Promise<void>;

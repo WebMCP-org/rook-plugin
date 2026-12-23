@@ -209,7 +209,7 @@ const ask = Command.make(
     function* (flags) {
       const sessions = yield* RookSessions;
       const output = yield* CliSession;
-      const trace = yield* RookConfig.traceContext;
+      const trace = yield* RookConfig.traceArguments;
       const text = yield* prompt(flags.prompt);
       const { profile, threadId } = yield* target(flags);
       yield* remember(profile, threadId);
@@ -221,7 +221,7 @@ const ask = Command.make(
       if (flags.thread) {
         const row = (yield* directory(profile.root)).threads.find(({ id }) => id === threadId);
         const taken = yield* sessions.call(profile, () =>
-          profile.root.call("submitMessage", [threadId, messageId, text], trace),
+          profile.root.call("submitMessage", [threadId, messageId, text, ...trace]),
         );
         if (taken === undefined) return yield* outdated(profile);
         repeat = !taken;
@@ -239,7 +239,7 @@ const ask = Command.make(
           );
         if (!repeat)
           yield* sessions.call(profile, () =>
-            profile.root.call("startThread", [threadId, { text, files: [] }], trace),
+            profile.root.call("startThread", [threadId, { text, files: [] }, ...trace]),
           );
       }
       if (output.machine)
@@ -456,7 +456,7 @@ const run = Command.make(
   Effect.fn("rook.run")(function* (flags) {
     const sessions = yield* RookSessions;
     const output = yield* CliSession;
-    const trace = yield* RookConfig.traceContext;
+    const trace = yield* RookConfig.traceArguments;
     // The deadline covers discovery and the wait for the run. What follows a
     // settled run is brief, and inside the deadline it could be cut short and
     // reported as a run still going.
@@ -482,9 +482,8 @@ const run = Command.make(
         );
         const run = yield* sessions
           .call(profile, () =>
-            profile.root.call("runAutomation", [threadId, flags.path, args], {
+            profile.root.call("runAutomation", [threadId, flags.path, args, ...trace], {
               timeout: 0,
-              ...trace,
             }),
           )
           .pipe(Effect.result);
@@ -497,16 +496,15 @@ const run = Command.make(
     if (!observed) return;
     const { profile, threadId, watcher, run } = observed;
     // A run that ended removes the thread it minted; its trace stays under /executions.
-    const forget =
-      flags.thread
-        ? Effect.void
-        : Effect.gen(function* () {
-            // The observer goes first so its socket never redials a deleted conversation.
-            yield* Fiber.interrupt(watcher);
-            yield* sessions
-              .call(profile, () => profile.root.stub.deleteThread(threadId))
-              .pipe(Effect.timeoutOption(FORGET_MS), Effect.ignore);
-          });
+    const forget = flags.thread
+      ? Effect.void
+      : Effect.gen(function* () {
+          // The observer goes first so its socket never redials a deleted conversation.
+          yield* Fiber.interrupt(watcher);
+          yield* sessions
+            .call(profile, () => profile.root.stub.deleteThread(threadId))
+            .pipe(Effect.timeoutOption(FORGET_MS), Effect.ignore);
+        });
     if (Result.isFailure(run)) {
       const error = run.failure;
       const { threads } = yield* directory(profile.root);

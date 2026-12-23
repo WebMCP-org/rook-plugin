@@ -9,7 +9,7 @@ import {
   type UIMessageChunk,
 } from "ai";
 import { Deferred, Effect, Fiber, Queue, Ref, Schedule, Stream } from "effect";
-import { AgentConnectionClosedError } from "agents/client";
+import { isConnectionClosed } from "./client";
 import { CommandError, EXIT } from "./command";
 import { CliSession, type Status } from "./output";
 import {
@@ -55,12 +55,6 @@ type FollowOptions = {
   waitHuman: boolean;
   /** A follow-up's message id, which is also its Think submission id. */
   submitted?: string;
-};
-type Projection = {
-  messages: readonly UIMessage[];
-  failure?: string;
-  partText: string;
-  streamed: boolean;
 };
 
 /** A chat frame from the conversation socket, or undefined for traffic that is
@@ -141,36 +135,34 @@ const observeConversation = Effect.fnUntraced(function* (
 ) {
   const sessions = yield* RookSessions;
   const output = yield* CliSession;
-  const projection = yield* Ref.make<Projection>({ messages: [], partText: "", streamed: false });
   const greeting = yield* Deferred.make<void>();
-  // Set while a failed turn's error is replayed: its chunks were the turn's output.
-  const explaining = yield* Ref.make(false);
   const explained = yield* Deferred.make<void>();
-  // Whether a follow-up's user message is the transcript's latest. Think
-  // broadcasts the transcript with it before its turn's first chunk, and with
-  // the next one before that turn's, so this gates the stream in frame order.
-  const latest = yield* Ref.make(false);
+  let explaining = false;
   const inbox = yield* Queue.unbounded<Inbox>();
   const chat = yield* sessions.conversation(profile, threadId);
   const live = options.stream && !output.machine && output.tty.stdout;
   const events = options.stream && output.machine;
 
+  // Only the inbox consumer writes these values. A flush orders the reader
+  // after every earlier frame, even while stdout is backpressured.
+  let messages: readonly UIMessage[] = [];
+  let latestUser: string | undefined;
+  let failure: string | undefined;
+  let streamed = false;
+  let partText = "";
   const progress = Effect.fnUntraced(function* (chunk: UIMessageChunk) {
-    const state = yield* Ref.get(projection);
     switch (chunk.type) {
       case "text-delta":
-        yield* Ref.set(projection, {
-          ...state,
-          partText: state.partText + chunk.delta,
-          streamed: state.streamed || live,
-        });
-        if (live) yield* output.stdout(chunk.delta);
+        if (events) partText += chunk.delta;
+        if (live) {
+          streamed = true;
+          yield* output.stdout(chunk.delta);
+        }
         return;
       case "text-end":
-        yield* Ref.set(projection, { ...state, partText: "" });
         if (live) yield* output.stdout("\n");
-        if (events && state.partText.trim())
-          yield* output.json(threadId, { type: "message", text: state.partText });
+        if (partText.trim()) yield* output.json(threadId, { type: "message", text: partText });
+        partText = "";
         return;
       case "tool-input-available":
         if (live) yield* output.stderr(output.dim(`· ${chunk.title ?? chunk.toolName}\n`));
@@ -179,57 +171,67 @@ const observeConversation = Effect.fnUntraced(function* (
     }
   });
 
+  // Think serializes turns. Its numbered replay starts at the beginning of
+  // the active stream, but this observer has already written the live prefix.
+  let printed: { id: string; seq: number } | undefined;
+  type ResponseFrame = Extract<OutgoingMessage, { type: MessageType.CF_AGENT_USE_CHAT_RESPONSE }>;
+  function alreadyPrinted({ seq, replay, id }: ResponseFrame): boolean {
+    if (seq === undefined) return false;
+    if (replay && printed?.id === id && seq <= printed.seq) return true;
+    printed = { seq, id };
+    return false;
+  }
+
+  const receiveResponse = Effect.fnUntraced(function* (frame: ResponseFrame) {
+    // A recovered continuation can stream under a new id while its user
+    // message remains the last one in the transcript.
+    const ours =
+      options.submitted === undefined ||
+      frame.id === options.submitted ||
+      latestUser === options.submitted;
+    if (frame.error) {
+      if (ours) failure = frame.body;
+      return yield* Deferred.succeed(explained, undefined);
+    }
+    if (!frame.body || !ours || explaining || alreadyPrinted(frame)) return;
+    const chunk = yield* Effect.try({
+      // SAFETY: non-error response bodies are serialized AI SDK chunks.
+      try: () => JSON.parse(frame.body) as UIMessageChunk,
+      catch: (cause) => CommandError.unavailable("Rook sent an invalid chat response", cause),
+    });
+    return yield* progress(chunk);
+  });
+
   const receive = Effect.fnUntraced(function* (entry: Inbox) {
     if (entry._tag === "Flush") return yield* Deferred.succeed(entry.done, undefined);
     const frame = entry.frame;
     switch (frame.type) {
       case MessageType.CF_AGENT_CHAT_MESSAGES:
-        yield* Ref.update(projection, (state) => ({ ...state, messages: frame.messages }));
-        yield* Ref.set(
-          latest,
-          frame.messages.findLast(({ role }) => role === "user")?.id === options.submitted,
-        );
-        yield* Deferred.succeed(greeting, undefined);
-        return;
-      // The SDK only sends live chunks after this acknowledgment. A reconnect
-      // replays the turn; a terminal may therefore print that turn twice.
+        messages = frame.messages;
+        latestUser = messages.findLast(({ role }) => role === "user")?.id;
+        break;
       case MessageType.CF_AGENT_STREAM_RESUMING:
+        // The SDK only sends live chunks after this acknowledgement.
         chat.send(
           JSON.stringify({
             type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
             id: frame.id,
           } satisfies IncomingMessage),
         );
-        yield* Deferred.succeed(greeting, undefined);
-        return;
+        break;
       case MessageType.CF_AGENT_STREAM_RESUME_NONE:
-        yield* Deferred.succeed(explained, undefined);
+        // A greeting with no resumable stream opens the reader. It cannot
+        // settle a later request for a failed turn's explanation.
+        if (explaining) yield* Deferred.succeed(explained, undefined);
+        break;
+      case MessageType.CF_AGENT_USE_CHAT_RESPONSE:
+        return yield* receiveResponse(frame);
+      default:
         return;
-      case MessageType.CF_AGENT_USE_CHAT_RESPONSE: {
-        // A submission streams under its own id, also when a client joins
-        // mid-turn; a recovered continuation streams under a new one while
-        // its message is still the latest.
-        const ours =
-          options.submitted === undefined ||
-          frame.id === options.submitted ||
-          (yield* Ref.get(latest));
-        if (frame.error) {
-          if (ours) yield* Ref.update(projection, (state) => ({ ...state, failure: frame.body }));
-          return yield* Deferred.succeed(explained, undefined);
-        }
-        if (!frame.body || !ours || (yield* Ref.get(explaining))) return;
-        const chunk = yield* Effect.try({
-          // SAFETY: non-error response bodies are serialized AI SDK chunks.
-          try: () => JSON.parse(frame.body) as UIMessageChunk,
-          catch: (cause) => CommandError.unavailable("Rook sent an invalid chat response", cause),
-        });
-        return yield* progress(chunk);
-      }
     }
+    yield* Deferred.succeed(greeting, undefined);
   });
 
-  // RPC promises can resolve before backpressured stream processing catches
-  // up. This local queue barrier orders completion after all preceding frames.
   const flush = Effect.gen(function* () {
     const done = yield* Deferred.make<void>();
     yield* Queue.offer(inbox, { _tag: "Flush", done });
@@ -256,7 +258,7 @@ const observeConversation = Effect.fnUntraced(function* (
 
   return {
     ready: within(Deferred.await(greeting), `thread ${threadId} did not answer`),
-    snapshot: Ref.get(projection),
+    snapshot: Effect.sync(() => ({ messages, failure, streamed })),
     outcome: turnOutcome(profile, chat).pipe(
       Effect.provideService(RookSessions, sessions),
       Effect.tap(() => flush),
@@ -276,7 +278,7 @@ const observeConversation = Effect.fnUntraced(function* (
     // the stream resuming, which the ack above answers, then the error frame.
     // A turn that succeeded, or none at all, answers that no stream exists.
     explain: Effect.gen(function* () {
-      yield* Ref.set(explaining, true);
+      explaining = true;
       yield* Effect.sync(() =>
         chat.send(
           JSON.stringify({
@@ -285,7 +287,7 @@ const observeConversation = Effect.fnUntraced(function* (
         ),
       );
       yield* Deferred.await(explained).pipe(Effect.timeoutOption(EXPLAIN_MS));
-      return (yield* Ref.get(projection)).failure;
+      return failure;
     }),
     transcript: transcript(profile, chat).pipe(Effect.provideService(RookSessions, sessions)),
     // Output/decoding failure must fail the observer, not leave its sibling
@@ -384,8 +386,7 @@ export const follow = Effect.fn("rook.follow")(function* (
         until: (result) => result !== undefined,
       }),
       Effect.catchIf(
-        (error) =>
-          error instanceof CommandError && error.cause instanceof AgentConnectionClosedError,
+        (error) => error instanceof CommandError && isConnectionClosed(error.cause),
         (error) =>
           Effect.gen(function* () {
             if (!(yield* Ref.get(sawThread))) return yield* Effect.fail(error);
@@ -492,8 +493,7 @@ export const show = Effect.fn("rook.show.transcript")(function* (
     waitHuman: false,
   });
   yield* observer.ready;
-  // A client that connects mid-turn is sent only the stream resuming, not the
-  // transcript, so the transcript is asked for.
+  // A stream greeting can arrive without the transcript.
   const messages = yield* within(observer.transcript, unanswered);
   const outcome = yield* within(observer.outcome, unanswered);
   const wait = Object.values((yield* directory(profile.root)).browser.waits).find(

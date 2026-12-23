@@ -70,10 +70,15 @@ const rpcSchema = z.object({
     "getMessages",
   ]),
   args: z.array(z.unknown()),
-  /** The caller's W3C context, when the CLI was given one. */
-  traceparent: z.string().optional(),
 });
-const rpcFrameSchema = z.object({ type: z.literal("rpc") }).passthrough();
+
+const traceOption = z.object({ traceparent: z.string() }).optional();
+export function submissionParent(call: z.infer<typeof rpcSchema>): string | undefined {
+  const trace = call.args[call.method === "startThread" ? 2 : 3];
+  return traceOption.parse(trace)?.traceparent;
+}
+
+const envelope = z.object({ type: z.string(), id: z.string().optional() });
 const modelSchema = z.object({ baseUrl: z.string(), modelId: z.string() }).passthrough();
 const eventSchema = z
   .object({
@@ -136,8 +141,8 @@ export type FakePeerOptions = {
   human?: boolean;
   /** Stall the host list after its headers or partway through its body. */
   discovery?: "headers" | "body";
-  /** Hold a conversation's greeting, or greet by resuming a stream. */
-  greeting?: "held" | "resume";
+  /** Hold the greeting, offer a live stream or report no resumable stream. */
+  greeting?: "held" | "resume" | "none";
   /** turnOutcome's answer, or "held" to leave it for `respond`; `setOutcome` changes it. */
   outcome?: Outcome | "held";
   /** Milliseconds deleteThread waits after closing the thread's sockets before
@@ -173,6 +178,24 @@ type RpcResult =
   | boolean
   | null;
 type Call = { socket: WebSocket; call: z.infer<typeof rpcSchema> };
+
+function sendChat(socket: WebSocket, ...frames: OutgoingMessage[]) {
+  for (const frame of frames) socket.send(JSON.stringify(frame));
+}
+
+function streamGreeting(id?: string): OutgoingMessage {
+  return id === undefined
+    ? { type: MessageType.CF_AGENT_STREAM_RESUME_NONE }
+    : { type: MessageType.CF_AGENT_STREAM_RESUMING, id };
+}
+
+function textFrames(id: string, part: string, text: string, replay?: boolean): OutgoingMessage[] {
+  const frame = { type: MessageType.CF_AGENT_USE_CHAT_RESPONSE, id, done: false, replay } as const;
+  return [
+    { ...frame, body: JSON.stringify({ type: "text-delta", id: part, delta: text }) },
+    { ...frame, body: JSON.stringify({ type: "text-end", id: part }) },
+  ];
+}
 
 export async function fakePeer(options: FakePeerOptions = {}) {
   const profiles = options.profiles ?? [PROFILE];
@@ -234,15 +257,16 @@ export async function fakePeer(options: FakePeerOptions = {}) {
         body += String(chunk);
       });
       request.on("end", () => {
-        const test = z
-          .object({ upstream: z.unknown(), body: z.unknown() })
-          .parse(JSON.parse(body));
+        const test = z.object({ upstream: z.unknown(), body: z.unknown() }).parse(JSON.parse(body));
         probes.push({ ...test, response });
       });
       return;
     }
     // One process per test: every lease is free, as on an idle daemon.
-    if (request.url?.startsWith(LEASES_PATH) && request.headers.authorization === `Bearer ${TOKEN}`) {
+    if (
+      request.url?.startsWith(LEASES_PATH) &&
+      request.headers.authorization === `Bearer ${TOKEN}`
+    ) {
       leases.push(`${request.method} ${request.url.split("?")[0]}`);
       if (request.method === "DELETE") response.writeHead(204).end();
       else
@@ -285,13 +309,36 @@ export async function fakePeer(options: FakePeerOptions = {}) {
   // Think's submission records by id, as inspectSubmission answers them.
   const submissions = new Map<string, Submission>();
   const FAILED_TURN = "failed-turn";
-  const greet = (socket: WebSocket) => socket.send(JSON.stringify(transcript()));
   const answer = (socket: WebSocket, id: string, result: RpcResult) =>
     socket.send(JSON.stringify({ type: "rpc", id, success: true, result }));
   const publish = (state: RookDirectoryState) => {
     for (const [socket, rootState] of roots)
       if (rootState === state) socket.send(JSON.stringify({ type: "cf_agent_state", state }));
   };
+  function greet(socket: WebSocket, state: RookDirectoryState, thread?: string) {
+    socket.send(
+      JSON.stringify({
+        type: "cf_agent_identity",
+        agent: thread ? "browser-think-conversation" : "browser-think-agent",
+        name: thread ?? "think",
+        stateFollows: true,
+      }),
+    );
+    socket.send(
+      JSON.stringify({
+        type: "cf_agent_state",
+        state: thread ? { executionTrace: { executionId: "execution" } } : state,
+      }),
+    );
+    if (thread) {
+      conversations.add(socket);
+      conversationThreads.set(socket, thread);
+      if (options.greeting === "resume") sendChat(socket, streamGreeting("turn"));
+      else if (options.greeting === "none") sendChat(socket, streamGreeting());
+      else if (options.greeting !== "held") sendChat(socket, transcript());
+    } else roots.set(socket, state);
+  }
+
   sockets.on("connection", (socket, request) => {
     const route = parseCompanionSeatAgentPath(new URL(request.url!, "http://localhost").pathname);
     socket.on("close", () => disconnected++);
@@ -310,66 +357,28 @@ export async function fakePeer(options: FakePeerOptions = {}) {
       socket.close();
       return;
     }
-    socket.send(
-      JSON.stringify({
-        type: "cf_agent_identity",
-        agent: thread ? "browser-think-conversation" : "browser-think-agent",
-        name: thread ?? "think",
-        stateFollows: true,
-      }),
-    );
-    socket.send(
-      JSON.stringify({
-        type: "cf_agent_state",
-        state: thread ? { executionTrace: { executionId: "execution" } } : state,
-      }),
-    );
+    greet(socket, state, thread);
     socket.on("message", (bytes) => {
       const frame: unknown = JSON.parse(String(bytes));
       received.push(frame);
-      const resume = z.object({ type: z.string(), id: z.string().optional() }).safeParse(frame);
-      if (resume.success && resume.data.type === MessageType.CF_AGENT_STREAM_RESUME_REQUEST) {
-        const reply: OutgoingMessage =
-          options.terminal === undefined
-            ? { type: MessageType.CF_AGENT_STREAM_RESUME_NONE }
-            : { type: MessageType.CF_AGENT_STREAM_RESUMING, id: FAILED_TURN };
-        socket.send(JSON.stringify(reply));
+      const header = envelope.safeParse(frame).data;
+      if (header?.type === MessageType.CF_AGENT_STREAM_RESUME_REQUEST) {
+        sendChat(socket, streamGreeting(options.terminal === undefined ? undefined : FAILED_TURN));
         return;
       }
-      if (
-        resume.success &&
-        resume.data.type === MessageType.CF_AGENT_STREAM_RESUME_ACK &&
-        resume.data.id === FAILED_TURN &&
-        options.terminal !== undefined
-      ) {
+      if (header?.type === MessageType.CF_AGENT_STREAM_RESUME_ACK) {
+        if (header.id !== FAILED_TURN || options.terminal === undefined) return;
         // The failed turn's own output replays first, then its error.
-        const frames: OutgoingMessage[] = [
-          {
-            type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
-            id: FAILED_TURN,
-            done: false,
-            replay: true,
-            body: JSON.stringify({ type: "text-delta", id: "replayed", delta: "Partial." }),
-          },
-          {
-            type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
-            id: FAILED_TURN,
-            done: false,
-            replay: true,
-            body: JSON.stringify({ type: "text-end", id: "replayed" }),
-          },
-          {
-            type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
-            id: FAILED_TURN,
-            done: true,
-            error: true,
-            body: options.terminal,
-          },
-        ];
-        for (const reply of frames) socket.send(JSON.stringify(reply));
+        sendChat(socket, ...textFrames(FAILED_TURN, "replayed", "Partial.", true), {
+          type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
+          id: FAILED_TURN,
+          done: true,
+          error: true,
+          body: options.terminal,
+        });
         return;
       }
-      if (!rpcFrameSchema.safeParse(frame).success) return;
+      if (header?.type !== "rpc") return;
       // An RPC the peer does not model fails the run rather than hanging it.
       const call = rpcSchema.parse(frame);
       calls.push({ socket, call });
@@ -448,19 +457,14 @@ export async function fakePeer(options: FakePeerOptions = {}) {
         answer(socket, call.id, submissions.get(id) ?? null);
       }
       if (call.method === "submitMessage") {
-        const [, messageId] = z.tuple([z.string(), z.string(), z.string()]).parse(call.args);
-        answer(socket, call.id, !submissions.has(messageId));
-        if (!submissions.has(messageId)) submissions.set(messageId, { status: "pending" });
+        const [, messageId] = z
+          .tuple([z.string(), z.string(), z.string(), traceOption])
+          .parse(call.args);
+        const accepted = !submissions.has(messageId);
+        if (accepted) submissions.set(messageId, { status: "pending" });
+        answer(socket, call.id, accepted);
       }
     });
-    if (thread) {
-      conversations.add(socket);
-      conversationThreads.set(socket, thread);
-      if (options.greeting === "resume") {
-        const frame: OutgoingMessage = { type: MessageType.CF_AGENT_STREAM_RESUMING, id: "turn" };
-        socket.send(JSON.stringify(frame));
-      } else if (options.greeting !== "held") greet(socket);
-    } else roots.set(socket, state);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -505,7 +509,7 @@ export async function fakePeer(options: FakePeerOptions = {}) {
     },
     /** Sends every conversation the transcript, as Think does when a turn starts or ends. */
     greet: () => {
-      for (const socket of conversations) greet(socket);
+      for (const socket of conversations) sendChat(socket, transcript());
     },
     publishState: async () => {
       await Promise.all(
@@ -521,23 +525,8 @@ export async function fakePeer(options: FakePeerOptions = {}) {
     },
     /** Streams `messages` as one turn under request `id`, then the transcript. */
     stream: (messages: readonly string[] = ["Finished."], id = "turn") => {
-      const frames: OutgoingMessage[] = messages.flatMap((text, index) => [
-        {
-          type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
-          id,
-          done: false,
-          body: JSON.stringify({ type: "text-delta", id: `text-${index}`, delta: text }),
-        },
-        {
-          type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
-          id,
-          done: false,
-          body: JSON.stringify({ type: "text-end", id: `text-${index}` }),
-        },
-      ]);
-      for (const socket of conversations) {
-        for (const frame of [...frames, transcript()]) socket.send(JSON.stringify(frame));
-      }
+      const frames = messages.flatMap((text, index) => textFrames(id, `text-${index}`, text));
+      for (const socket of conversations) sendChat(socket, ...frames, transcript());
     },
     respond: (method: string, result: "completed" | "aborted" | null) => {
       for (const { socket, call } of calls.filter(({ call }) => call.method === method)) {

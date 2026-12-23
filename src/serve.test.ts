@@ -4,7 +4,8 @@ import type { IncomingHttpHeaders } from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Exit, Scope } from "effect";
+import { Clock, Effect, Exit, Scope } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { z } from "zod";
@@ -180,8 +181,12 @@ describe("scopedLocalRelay", () => {
 
   it("grants a lease to one holder at a time until it is released or expires", async () => {
     const scope = Scope.makeUnsafe();
+    const clock = await Effect.runPromise(Scope.provide(TestClock.make(), scope));
     const relay = await Effect.runPromise(
-      Scope.provide(testRelay({ port: 0, token: TOKEN }), scope),
+      Scope.provide(
+        Effect.provideService(testRelay({ port: 0, token: TOKEN }), Clock.Clock, clock),
+        scope,
+      ),
     );
     const at = (path: string, method: string, headers = { authorization: `Bearer ${TOKEN}` }) =>
       fetch(`http://127.0.0.1:${relay.port}${LEASES_PATH}${path}`, { method, headers });
@@ -202,8 +207,10 @@ describe("scopedLocalRelay", () => {
       expect((await at(`model?id=${first}`, "DELETE")).status).toBe(204);
       const second = await grant("model?ms=50");
       expect(second).toEqual(expect.any(String));
+      // Keep the real HTTP requests independent of how long each round trip takes.
+      await Effect.runPromise(clock.adjust(49));
       expect(await grant("model?ms=5000")).toBe(409);
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await Effect.runPromise(clock.adjust(1));
       expect(await grant("model?ms=5000")).toEqual(expect.any(String));
       // The admission of GET /hosts: the token, and no browser Origin.
       expect((await at("other?ms=5000", "POST", { authorization: "Bearer guess" })).status).toBe(

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { MessageType, type OutgoingMessage } from "agents/chat";
 import { expect, it, vi } from "vitest";
-import { events, fakePeer, THREAD } from "./testing/peer";
+import { events, fakePeer, submissionParent, THREAD } from "./testing/peer";
 import type { WorkspaceExecutionResult } from "./wire/contracts";
 
 it.each([
@@ -105,6 +105,55 @@ it("acknowledges a resumed ask and keeps streamed JSON before its final result",
     expect(lines[2]).toMatchObject({ text: "Finished." });
     expect(lines[3]).toMatchObject({ status: "completed", text: "Finished.", exit: 0 });
     expect(peer.calls.map(({ call }) => call.method)).toEqual(["turnOutcome"]);
+  } finally {
+    await peer.close();
+  }
+});
+
+it("a reconnect replays only the parts of the active ask the CLI has not printed", async () => {
+  const peer = await fakePeer({ greeting: "resume", outcome: "held" });
+  try {
+    running(peer);
+    const ask = peer.start("ask", "hello", "--id", THREAD, "--json", "--timeout", "0");
+    const ack = { type: MessageType.CF_AGENT_STREAM_RESUME_ACK, id: "turn" };
+    await expect.poll(() => peer.received).toEqual([ack]);
+    const chunks = [
+      { type: "tool-input-available", toolCallId: "call", toolName: "execute", input: {} },
+      { type: "text-start", id: "answer" },
+      { type: "text-delta", id: "answer", delta: "Fin" },
+      { type: "text-delta", id: "answer", delta: "ished." },
+      { type: "text-end", id: "answer" },
+    ];
+    const stream = (count: number, replay: boolean) => {
+      const socket = [...peer.conversations].at(-1)!;
+      for (const [seq, chunk] of chunks.slice(0, count).entries()) {
+        socket.send(
+          JSON.stringify({
+            type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
+            id: "turn",
+            body: JSON.stringify(chunk),
+            done: false,
+            replay,
+            seq,
+          } satisfies OutgoingMessage),
+        );
+      }
+      return socket;
+    };
+    stream(3, false).close(1012, "Host restarting");
+    await expect.poll(() => peer.received).toEqual([ack, ack]);
+    stream(chunks.length, true);
+    peer.greet();
+    peer.state.threads = peer.state.threads.map((thread) => ({ ...thread, status: "attention" }));
+    await peer.publishState();
+    await expect.poll(() => peer.calls.length).toBe(1);
+    peer.respond("turnOutcome", "completed");
+    const result = await ask.result;
+    expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
+    const lines = events(result.stdout);
+    expect(lines.map(({ type }) => type)).toEqual(["run.started", "tool", "message", "result"]);
+    expect(lines[2]).toMatchObject({ text: "Finished." });
+    expect(lines[3]).toMatchObject({ text: "Finished.", status: "completed" });
   } finally {
     await peer.close();
   }
@@ -281,7 +330,7 @@ it.each([
     try {
       const running = peer.start("run", "/automations/example.ts", "--json");
       await expect.poll(() => peer.calls.map(({ call }) => call.method)).toEqual(["runAutomation"]);
-      expect(peer.calls[0]!.call.traceparent).toBe(sent);
+      expect(submissionParent(peer.calls[0]!.call)).toBe(sent);
       await expect.poll(() => peer.conversations.size).toBe(1);
       peer.finishExecution({ executionId: "execution", files: [], logs: [], result: "done" });
       const result = await running.result;
@@ -295,14 +344,17 @@ it.each([
   },
 );
 
-it("ask sends the caller's TRACEPARENT with the thread it starts", async () => {
+it.each([
+  { method: "startThread", target: [] },
+  { method: "submitMessage", target: ["--thread", THREAD] },
+])("ask sends the caller's TRACEPARENT with $method", async ({ method, target }) => {
   vi.stubEnv("TRACEPARENT", TRACEPARENT);
-  const peer = await fakePeer({ threads: [] });
+  const peer = await fakePeer();
   try {
-    const result = await peer.start("ask", "hello", "--detach").result;
+    const result = await peer.start("ask", "hello", "--detach", ...target).result;
     expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
-    expect(peer.calls.map(({ call }) => [call.method, call.traceparent])).toEqual([
-      ["startThread", TRACEPARENT],
+    expect(peer.calls.map(({ call }) => [call.method, submissionParent(call)])).toEqual([
+      [method, TRACEPARENT],
     ]);
   } finally {
     vi.unstubAllEnvs();
