@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { createOpenAI } from "@ai-sdk/openai";
 import { resolveAuthFileCandidates } from "@openai-oauth/local/auth-file";
 import { generateText, tool, type ModelMessage } from "ai";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { servedSource } from "./model";
 import { testModel } from "./model-probe";
@@ -104,7 +104,8 @@ describe.each(["ws", "http"] as const)("codex over %s through rook serve", (tran
       ];
       const first = await generateText({ ...rook, messages, tools });
       const [call] = first.toolCalls;
-      expect(call?.input).toEqual({ key: "VERMILION" });
+      assert(call, "Expected a lookup call");
+      expect(call.input).toEqual({ key: "VERMILION" });
       const second = await generateText({
         ...rook,
         tools,

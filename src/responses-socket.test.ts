@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { promisify } from "node:util";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import { z } from "zod";
 
@@ -15,7 +15,8 @@ it("releases completed response listeners even when Node collects signal cleanup
   });
   const server = createServer((_request, response) => {
     // The child releases the first response only after collecting garbage.
-    active!.send(completed);
+    assert(active, "Response arrived before the socket opened");
+    active.send(completed);
     response.end();
   });
   const sockets = new WebSocketServer({ server });

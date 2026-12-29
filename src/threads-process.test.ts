@@ -132,7 +132,7 @@ it.each([0, 300])(
     const peer = await fakePeer({ outcome: "held", rosterLag });
     try {
       const waiting = peer.start("wait", THREAD, "--timeout", "0");
-      await expect.poll(() => peer.calls.map(({ call }) => call.method)).toContain("turnOutcome");
+      await waiting.waitForCall("turnOutcome");
       const removed = await peer.start("rm", THREAD).result;
       expect(removed, removed.stderr).toMatchObject({ code: 0, signal: null });
       const result = await waiting.result;
@@ -152,9 +152,7 @@ it("wait reports a connection error when the closed thread remains in the roster
   const peer = await fakePeer({ outcome: "held" });
   try {
     const waiting = peer.start("wait", THREAD, "--timeout", "0");
-    await expect.poll(() => peer.calls.map(({ call }) => call.method)).toContain("turnOutcome");
-    const statusRead = peer.calls.find(({ call }) => call.method === "turnOutcome");
-    if (!statusRead) throw new Error("The waiter did not ask for the turn outcome");
+    const statusRead = await waiting.waitForCall("turnOutcome");
     statusRead.socket.close();
     expect(await waiting.result).toMatchObject({
       code: 1,

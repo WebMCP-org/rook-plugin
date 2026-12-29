@@ -130,7 +130,7 @@ const NO_MODEL: ModelConfig = { version: 1, upstreams: {}, default: null, off: [
 
 export type FakePeerOptions = {
   /** Profiles the host list advertises, in order. */
-  profiles?: readonly string[];
+  profiles?: readonly [string, ...string[]];
   /** Threads every profile's roster lists; each answers as a conversation. */
   threads?: readonly string[];
   /** The model.json written to ROOK_HOME. */
@@ -164,7 +164,7 @@ export type FakePeerOptions = {
   /** The running test's timeout, from its context when it runs concurrently. */
   timeout?: number;
   /** RPCs this Rook refuses before acting, each with the error it answers. */
-  refuses?: Readonly<Record<string, string>>;
+  refuses?: Partial<Record<RpcMethod, string>>;
 };
 
 type Outcome = Awaited<ReturnType<RookConversation["turnOutcome"]>>;
@@ -178,6 +178,7 @@ type RpcResult =
   | boolean
   | null;
 type Call = { socket: WebSocket; call: z.infer<typeof rpcSchema> };
+type RpcMethod = Call["call"]["method"];
 
 function sendChat(socket: WebSocket, ...frames: OutgoingMessage[]) {
   for (const frame of frames) socket.send(JSON.stringify(frame));
@@ -201,36 +202,41 @@ export async function fakePeer(options: FakePeerOptions = {}) {
   const profiles = options.profiles ?? [PROFILE];
   const threads = options.threads ?? [THREAD];
   const home = await rookHome(options.model);
-  const states = new Map<string, RookDirectoryState>(
-    profiles.map((id): [string, RookDirectoryState] => [
-      id,
-      {
-        threads: threads.map((thread) => ({
-          id: thread,
-          title: "Lifecycle",
-          updatedAt: Date.now(),
-          status: "idle",
-        })),
-        browser: {
-          waits: options.human
-            ? {
-                wait: {
-                  threadId: THREAD,
-                  tabId: 7,
-                  reason: "Sign in",
-                  expiresAt: Date.now() + 60_000,
-                },
-              }
-            : {},
-        },
-        operatingIdentity: { kind: "personal" },
-        profileVerification: { status: "signed-out" },
-        model: { kind: "chatgpt-oauth", status: "signed-out" },
-        managedPolicy: null,
-      },
-    ]),
+  const initialState = (): RookDirectoryState => ({
+    threads: threads.map((thread) => ({
+      id: thread,
+      title: "Lifecycle",
+      updatedAt: Date.now(),
+      status: "idle",
+    })),
+    browser: {
+      waits: options.human
+        ? {
+            wait: {
+              threadId: THREAD,
+              tabId: 7,
+              reason: "Sign in",
+              expiresAt: Date.now() + 60_000,
+            },
+          }
+        : {},
+    },
+    operatingIdentity: { kind: "personal" },
+    profileVerification: { status: "signed-out" },
+    model: { kind: "chatgpt-oauth", status: "signed-out" },
+    managedPolicy: null,
+  });
+  const primaryState = initialState();
+  const states = new Map(
+    profiles.map((id) => [id, id === profiles[0] ? primaryState : initialState()]),
   );
   const calls: Call[] = [];
+  let activity = Promise.withResolvers<void>();
+  function record<T>(log: T[], entry: T) {
+    log.push(entry);
+    activity.resolve();
+    activity = Promise.withResolvers<void>();
+  }
   const writes: string[] = [];
   const discovered = new Set<string>();
   const execution = Promise.withResolvers<WorkspaceExecutionResult>();
@@ -239,10 +245,9 @@ export async function fakePeer(options: FakePeerOptions = {}) {
   // a deleted thread's socket closes and its reconnects are refused.
   const known = [...threads];
   const deleted = new Set<string>();
-  const conversationThreads = new Map<WebSocket, string>();
+  const conversations: Array<{ socket: WebSocket; thread: string }> = [];
   let executionResult: WorkspaceExecutionResult | undefined;
   const roots = new Map<WebSocket, RookDirectoryState>();
-  const conversations = new Set<WebSocket>();
   const received: unknown[] = [];
   let discoveries = 0;
   let disconnected = 0;
@@ -258,7 +263,7 @@ export async function fakePeer(options: FakePeerOptions = {}) {
       });
       request.on("end", () => {
         const test = z.object({ upstream: z.unknown(), body: z.unknown() }).parse(JSON.parse(body));
-        probes.push({ ...test, response });
+        record(probes, { ...test, response });
       });
       return;
     }
@@ -331,8 +336,7 @@ export async function fakePeer(options: FakePeerOptions = {}) {
       }),
     );
     if (thread) {
-      conversations.add(socket);
-      conversationThreads.set(socket, thread);
+      record(conversations, { socket, thread });
       if (options.greeting === "resume") sendChat(socket, streamGreeting("turn"));
       else if (options.greeting === "none") sendChat(socket, streamGreeting());
       else if (options.greeting !== "held") sendChat(socket, transcript());
@@ -340,7 +344,8 @@ export async function fakePeer(options: FakePeerOptions = {}) {
   }
 
   sockets.on("connection", (socket, request) => {
-    const route = parseCompanionSeatAgentPath(new URL(request.url!, "http://localhost").pathname);
+    if (!request.url) throw new Error("Missing WebSocket request URL");
+    const route = parseCompanionSeatAgentPath(new URL(request.url, "http://localhost").pathname);
     socket.on("close", () => disconnected++);
     if (options.brokenProfile && route?.subject === "broken-profile") {
       socket.send(
@@ -381,7 +386,7 @@ export async function fakePeer(options: FakePeerOptions = {}) {
       if (header?.type !== "rpc") return;
       // An RPC the peer does not model fails the run rather than hanging it.
       const call = rpcSchema.parse(frame);
-      calls.push({ socket, call });
+      record(calls, { socket, call });
       const error = options.refuses?.[call.method];
       if (error !== undefined) {
         socket.send(JSON.stringify({ type: "rpc", id: call.id, success: false, error }));
@@ -430,8 +435,8 @@ export async function fakePeer(options: FakePeerOptions = {}) {
       if (call.method === "deleteThread") {
         const [threadId] = z.tuple([z.string()]).parse(call.args);
         deleted.add(threadId);
-        for (const [conversation, id] of conversationThreads)
-          if (id === threadId) conversation.close();
+        for (const conversation of conversations)
+          if (conversation.thread === threadId) conversation.socket.close();
         const forget = () => {
           state.threads = state.threads.filter(({ id }) => id !== threadId);
           publish(state);
@@ -472,6 +477,9 @@ export async function fakePeer(options: FakePeerOptions = {}) {
   const children: ReturnType<typeof spawnRook>[] = [];
   return {
     calls,
+    get methods() {
+      return calls.map(({ call }) => call.method);
+    },
     home,
     states,
     /** Every conversation's transcript, which getMessages answers; mutate it. */
@@ -483,7 +491,7 @@ export async function fakePeer(options: FakePeerOptions = {}) {
       outcome = next;
     },
     /** The first profile's state; mutate it, then `publishState`. */
-    state: states.get(profiles[0]!)!,
+    state: primaryState,
     /** Profiles that received a model write, in order. */
     writes,
     /** Lease requests, as `<method> <path>`. */
@@ -499,7 +507,6 @@ export async function fakePeer(options: FakePeerOptions = {}) {
     get executionResult() {
       return executionResult;
     },
-    conversations,
     received,
     get discoveries() {
       return discoveries;
@@ -509,7 +516,7 @@ export async function fakePeer(options: FakePeerOptions = {}) {
     },
     /** Sends every conversation the transcript, as Think does when a turn starts or ends. */
     greet: () => {
-      for (const socket of conversations) sendChat(socket, transcript());
+      for (const { socket } of conversations) sendChat(socket, transcript());
     },
     publishState: async () => {
       await Promise.all(
@@ -526,18 +533,46 @@ export async function fakePeer(options: FakePeerOptions = {}) {
     /** Streams `messages` as one turn under request `id`, then the transcript. */
     stream: (messages: readonly string[] = ["Finished."], id = "turn") => {
       const frames = messages.flatMap((text, index) => textFrames(id, `text-${index}`, text));
-      for (const socket of conversations) sendChat(socket, ...frames, transcript());
+      for (const { socket } of conversations) sendChat(socket, ...frames, transcript());
     },
-    respond: (method: string, result: "completed" | "aborted" | null) => {
+    respond(...[method, result]: ["turnOutcome", Outcome] | ["stopCurrentWork", null]) {
       for (const { socket, call } of calls.filter(({ call }) => call.method === method)) {
         answer(socket, call.id, result);
       }
     },
     /** Spawns rook; the handle exposes the child and its settled result. */
     start: (...args: string[]) => {
+      const firstCall = calls.length;
+      const firstProbe = probes.length;
+      let conversation = conversations.length;
       const running = spawnRook(home, port, args, options.holdOutput, options.timeout);
       children.push(running);
-      return running;
+      // Start each command at its own position in the logs. Wake on peer
+      // activity or process exit so startup speed never determines a test.
+      async function waitFor<T>(description: string, read: () => T | undefined): Promise<T> {
+        for (;;) {
+          const observed = read();
+          if (observed !== undefined) return observed;
+          const exit = await Promise.race([activity.promise, running.result]);
+          if (exit) {
+            throw new Error(
+              `rook exited (${exit.signal ?? exit.code}) before ${description}: ${exit.stderr}`,
+            );
+          }
+        }
+      }
+      return {
+        ...running,
+        waitForCall: (method: RpcMethod) =>
+          waitFor(method, () =>
+            calls.find(({ call }, i) => i >= firstCall && call.method === method),
+          ),
+        waitForProbe: () => waitFor("model probe", () => probes[firstProbe]),
+        nextConversation() {
+          const index = conversation++;
+          return waitFor("conversation connection", () => conversations[index]?.socket);
+        },
+      };
     },
     /** Runs rook to completion; rejects with `code`/`stderr` on a nonzero exit. */
     run: (...args: string[]) =>
@@ -639,7 +674,8 @@ export function spawnRook(
     reader = undefined;
   };
   if (child.stdout) collect(child.stdout);
-  child.stderr!.on("data", (chunk) => {
+  if (!child.stderr) throw new Error("Expected piped rook stderr");
+  child.stderr.on("data", (chunk) => {
     stderr += String(chunk);
   });
   // A broken deadline must fail the assertion, not strand a child after
@@ -662,8 +698,6 @@ export function spawnRook(
     result,
     resumeOutput,
     pipeCapacity,
-    get stderr() {
-      return stderr;
-    },
+    stderr: child.stderr,
   };
 }

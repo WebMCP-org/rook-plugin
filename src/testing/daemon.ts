@@ -10,6 +10,7 @@ import { createServer as createHttpServer, type RequestListener } from "node:htt
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { WebSocket } from "ws";
 import { z } from "zod";
@@ -31,6 +32,20 @@ const REDIAL_MS = 100;
 
 /** Ports `freePort` handed out; only these may have their listeners killed. */
 const allocated = new Set<number>();
+
+/** Read serve's actual bound address, including when the OS chooses its port. */
+export async function waitForServe(serve: ReturnType<typeof spawnRook>) {
+  try {
+    for await (const line of createInterface({ input: serve.stderr })) {
+      const origin = /listening on (http:\/\/127\.0\.0\.1:\d+)$/u.exec(line)?.[1];
+      if (origin) return origin;
+    }
+    throw new Error(`rook serve exited before listening: ${(await serve.result).stderr}`);
+  } finally {
+    // Closing the readline interface pauses its input. Keep collecting stderr.
+    serve.stderr.resume();
+  }
+}
 
 /** A loopback port nothing listens on right now, from the OS's ephemeral range. */
 export async function freePort(): Promise<number> {

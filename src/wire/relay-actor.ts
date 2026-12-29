@@ -114,7 +114,7 @@ export class RelayActor<Socket extends RelaySocket, Accepted> {
     return this.controlSocket() !== undefined;
   }
 
-  private openSockets(tag?: string): Socket[] {
+  private openSockets(tag: string): Socket[] {
     return this.host.sockets(tag).filter((ws) => ws.readyState === OPEN);
   }
 
@@ -141,13 +141,13 @@ export class RelayActor<Socket extends RelaySocket, Accepted> {
 
   private controlSocket(): Socket | undefined {
     const controls = this.openSockets(CONTROL_TAG);
-    if (controls.length !== 1) {
+    const [control] = controls;
+    if (!control || controls.length !== 1) {
       for (const control of controls) {
         this.closeProtocolViolation(control, "invalid control topology");
       }
       return undefined;
     }
-    const control = controls[0];
     const attachment = this.attachmentOf(control);
     if (attachment?.role !== "control") {
       if (attachment) this.closeProtocolViolation(control, "invalid control attachment");
@@ -244,13 +244,13 @@ export class RelayActor<Socket extends RelaySocket, Accepted> {
   private peerOf(attachment: SocketAttachment, ws: Socket): Socket | undefined {
     if (attachment.role === "control" || attachment.role === "offline") return undefined;
     const peers = this.openSockets(pairTag(attachment.tunnelId)).filter((peer) => peer !== ws);
-    if (peers.length === 0) return undefined;
+    const [peer] = peers;
+    if (!peer) return undefined;
     if (peers.length !== 1) {
       this.closeProtocolViolation(ws, "invalid tunnel topology");
       for (const peer of peers) this.closeProtocolViolation(peer, "invalid tunnel topology");
       return undefined;
     }
-    const peer = peers[0];
     const peerAttachment = this.attachmentOf(peer);
     const complementary =
       attachment.role === "web"

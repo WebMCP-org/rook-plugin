@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { MessageType, type OutgoingMessage } from "agents/chat";
 import { expect, it, vi } from "vitest";
+import type { WebSocket } from "ws";
 import { events, fakePeer, submissionParent, THREAD } from "./testing/peer";
 import type { WorkspaceExecutionResult } from "./wire/contracts";
 
@@ -16,9 +17,8 @@ it.each([
     const peer = await fakePeer({ outcome });
     try {
       const running = peer.start("stop", THREAD);
-      await expect
-        .poll(() => peer.calls.map(({ call }) => call.method))
-        .toEqual(["turnOutcome", "stopCurrentWork"]);
+      await running.waitForCall("stopCurrentWork");
+      expect(peer.methods).toEqual(["turnOutcome", "stopCurrentWork"]);
       expect(running.child.exitCode).toBeNull();
       peer.respond("stopCurrentWork", null);
       expect(await running.result).toMatchObject({
@@ -29,9 +29,8 @@ it.each([
       });
       await expect.poll(() => peer.disconnected).toBe(2);
       const again = peer.start("stop", THREAD, "--json");
-      await expect
-        .poll(() => peer.calls.filter(({ call }) => call.method === "stopCurrentWork"))
-        .toHaveLength(2);
+      await again.waitForCall("stopCurrentWork");
+      expect(peer.methods.filter((method) => method === "stopCurrentWork")).toHaveLength(2);
       peer.respond("stopCurrentWork", null);
       const json = await again.result;
       expect(JSON.parse(json.stdout)).toEqual({
@@ -72,10 +71,12 @@ it("acknowledges a resumed ask and keeps streamed JSON before its final result",
   try {
     // Repeating an admitted --id observes that run without submitting it again.
     const running = peer.start("ask", "hello", "--id", THREAD, "--json", "--timeout", "0");
+    const socket = await running.nextConversation();
     await expect
       .poll(() => peer.received)
       .toContainEqual({ type: MessageType.CF_AGENT_STREAM_RESUME_ACK, id: "turn" });
-    await expect.poll(() => peer.calls.length).toBe(1);
+    await running.waitForCall("turnOutcome");
+    expect(peer.calls).toHaveLength(1);
     const tool: OutgoingMessage = {
       type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
       id: "turn",
@@ -87,7 +88,7 @@ it("acknowledges a resumed ask and keeps streamed JSON before its final result",
         input: {},
       }),
     };
-    for (const socket of peer.conversations) socket.send(JSON.stringify(tool));
+    socket.send(JSON.stringify(tool));
     peer.stream();
     peer.respond("turnOutcome", "completed");
     const result = await running.result;
@@ -104,7 +105,7 @@ it("acknowledges a resumed ask and keeps streamed JSON before its final result",
     expect(lines[1]).toMatchObject({ name: "execute" });
     expect(lines[2]).toMatchObject({ text: "Finished." });
     expect(lines[3]).toMatchObject({ status: "completed", text: "Finished.", exit: 0 });
-    expect(peer.calls.map(({ call }) => call.method)).toEqual(["turnOutcome"]);
+    expect(peer.methods).toEqual(["turnOutcome"]);
   } finally {
     await peer.close();
   }
@@ -116,6 +117,7 @@ it("a reconnect replays only the parts of the active ask the CLI has not printed
     running(peer);
     const ask = peer.start("ask", "hello", "--id", THREAD, "--json", "--timeout", "0");
     const ack = { type: MessageType.CF_AGENT_STREAM_RESUME_ACK, id: "turn" };
+    const first = await ask.nextConversation();
     await expect.poll(() => peer.received).toEqual([ack]);
     const chunks = [
       { type: "tool-input-available", toolCallId: "call", toolName: "execute", input: {} },
@@ -124,8 +126,7 @@ it("a reconnect replays only the parts of the active ask the CLI has not printed
       { type: "text-delta", id: "answer", delta: "ished." },
       { type: "text-end", id: "answer" },
     ];
-    const stream = (count: number, replay: boolean) => {
-      const socket = [...peer.conversations].at(-1)!;
+    const stream = (socket: WebSocket, count: number, replay: boolean) => {
       for (const [seq, chunk] of chunks.slice(0, count).entries()) {
         socket.send(
           JSON.stringify({
@@ -138,15 +139,17 @@ it("a reconnect replays only the parts of the active ask the CLI has not printed
           } satisfies OutgoingMessage),
         );
       }
-      return socket;
     };
-    stream(3, false).close(1012, "Host restarting");
+    stream(first, 3, false);
+    first.close(1012, "Host restarting");
+    const second = await ask.nextConversation();
     await expect.poll(() => peer.received).toEqual([ack, ack]);
-    stream(chunks.length, true);
+    stream(second, chunks.length, true);
     peer.greet();
     peer.state.threads = peer.state.threads.map((thread) => ({ ...thread, status: "attention" }));
     await peer.publishState();
-    await expect.poll(() => peer.calls.length).toBe(1);
+    await ask.waitForCall("turnOutcome");
+    expect(peer.calls).toHaveLength(1);
     peer.respond("turnOutcome", "completed");
     const result = await ask.result;
     expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
@@ -163,10 +166,12 @@ it("drains several small JSON writes to a slow pipe before a nonzero exit", asyn
   const peer = await fakePeer({ greeting: "resume", outcome: "held", holdOutput: true });
   try {
     const running = peer.start("ask", "hello", "--id", THREAD, "--json", "--timeout", "0");
+    await running.nextConversation();
     await expect
       .poll(() => peer.received)
       .toContainEqual({ type: MessageType.CF_AGENT_STREAM_RESUME_ACK, id: "turn" });
-    await expect.poll(() => peer.calls.length).toBe(1);
+    await running.waitForCall("turnOutcome");
+    expect(peer.calls).toHaveLength(1);
     const size = Math.ceil((running.pipeCapacity + 30_000) / 3);
     expect(size).toBeLessThan(64 * 1024);
     const messages = ["a", "b", "c"].map((letter) => letter.repeat(size));
@@ -199,7 +204,7 @@ it("run prints the script result received from Chrome", async () => {
   const peer = await fakePeer();
   try {
     const running = peer.start("run", "/automations/example.ts", "--thread", THREAD, "--json");
-    await expect.poll(() => peer.calls.map(({ call }) => call.method)).toEqual(["runAutomation"]);
+    await running.waitForCall("runAutomation");
     const execution: WorkspaceExecutionResult = {
       executionId: "execution",
       files: [],
@@ -213,7 +218,7 @@ it("run prints the script result received from Chrome", async () => {
       expect.objectContaining({ type: "execution", thread: THREAD, exit: 0, ...execution }),
     ]);
     // A thread the caller named is never removed.
-    expect(peer.calls.map(({ call }) => call.method)).toEqual(["runAutomation"]);
+    expect(peer.methods).toEqual(["runAutomation"]);
     expect(peer.state.threads.map(({ id }) => id)).toEqual([THREAD]);
   } finally {
     await peer.close();
@@ -226,13 +231,13 @@ it.each(["succeeds", "fails"] as const)(
     const peer = await fakePeer({ threads: [] });
     try {
       const running = peer.start("run", "/automations/example.ts", "--json");
-      await expect.poll(() => peer.calls.map(({ call }) => call.method)).toEqual(["runAutomation"]);
-      const [minted] = peer.calls[0]!.call.args;
+      const { call } = await running.waitForCall("runAutomation");
+      const [minted] = call.args;
       expect(peer.state.threads).toEqual([
         expect.objectContaining({ id: minted, title: "example.ts" }),
       ]);
       // The execution observer is connected to the conversation the delete closes.
-      await expect.poll(() => peer.conversations.size).toBe(1);
+      await running.nextConversation();
       const execution: WorkspaceExecutionResult = {
         executionId: "execution",
         files: [],
@@ -277,13 +282,11 @@ it.each(["timeout", "signal"] as const)(
         // Long enough for the observer to connect and learn the execution id.
         reason === "timeout" ? "3s" : "0",
       );
-      await expect.poll(() => peer.calls.map(({ call }) => call.method)).toEqual(["runAutomation"]);
-      await expect.poll(() => peer.conversations.size).toBe(1);
+      const { call } = await running.waitForCall("runAutomation");
+      const observer = await running.nextConversation();
       if (reason === "signal") {
         // The peer sends the execution id before adding the socket. As in
         // publishState, wait for a round trip after that frame before interrupting.
-        const [observer] = peer.conversations;
-        if (!observer) throw new Error("The execution observer disconnected");
         const pong = once(observer, "pong");
         observer.ping();
         await pong;
@@ -297,9 +300,9 @@ it.each(["timeout", "signal"] as const)(
         exit,
         message: expect.stringContaining("/executions/results/execution.trace.json"),
       });
-      expect(peer.calls.map(({ call }) => call.method)).toEqual(["runAutomation"]);
+      expect(peer.methods).toEqual(["runAutomation"]);
       // `rook stop` must still reach a run the CLI stopped waiting for.
-      expect(peer.state.threads.map(({ id }) => id)).toEqual([peer.calls[0]!.call.args[0]]);
+      expect(peer.state.threads.map(({ id }) => id)).toEqual([call.args[0]]);
       await expect.poll(() => peer.disconnected).toBe(2);
       const late: WorkspaceExecutionResult = {
         executionId: "execution",
@@ -329,13 +332,13 @@ it.each([
     const peer = await fakePeer({ threads: [] });
     try {
       const running = peer.start("run", "/automations/example.ts", "--json");
-      await expect.poll(() => peer.calls.map(({ call }) => call.method)).toEqual(["runAutomation"]);
-      expect(submissionParent(peer.calls[0]!.call)).toBe(sent);
-      await expect.poll(() => peer.conversations.size).toBe(1);
+      const { call } = await running.waitForCall("runAutomation");
+      expect(submissionParent(call)).toBe(sent);
+      await running.nextConversation();
       peer.finishExecution({ executionId: "execution", files: [], logs: [], result: "done" });
       const result = await running.result;
       expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
-      expect(peer.calls.map(({ call }) => call.method)).toEqual(["runAutomation", "deleteThread"]);
+      expect(peer.methods).toEqual(["runAutomation", "deleteThread"]);
       expect(peer.state.threads).toHaveLength(0);
     } finally {
       vi.unstubAllEnvs();
@@ -366,19 +369,19 @@ it("run whose call fails under a script still running keeps its thread and repor
   const peer = await fakePeer({ threads: [], outcome: "running" });
   try {
     const running = peer.start("run", "/automations/example.ts", "--json");
-    await expect.poll(() => peer.calls.map(({ call }) => call.method)).toEqual(["runAutomation"]);
-    await expect.poll(() => peer.conversations.size).toBe(1);
+    const { call } = await running.waitForCall("runAutomation");
+    await running.nextConversation();
     // What the SDK answers a transmitted call with when rook serve is replaced under it.
     peer.failExecution("Connection closed");
     const result = await running.result;
     expect(result, result.stderr).toMatchObject({ code: 124, signal: null });
-    const minted = peer.calls[0]!.call.args[0];
+    const minted = call.args[0];
     expect(events(result.stdout).at(-1)).toMatchObject({
       type: "error",
       exit: 124,
       message: expect.stringContaining(`stop: rook stop ${String(minted)}`),
     });
-    expect(peer.calls.map(({ call }) => call.method)).toEqual(["runAutomation", "turnOutcome"]);
+    expect(peer.methods).toEqual(["runAutomation", "turnOutcome"]);
     expect(peer.state.threads.map(({ id }) => id)).toEqual([minted]);
   } finally {
     await peer.close();
@@ -403,16 +406,13 @@ it.each([
         expect.objectContaining({ type: "error", exit, message: expect.stringContaining(message) }),
       ]);
       // Nothing was minted, so there is no conversation to ask and no thread to remove.
-      expect(peer.calls.map(({ call }) => call.method)).toEqual(["runAutomation"]);
+      expect(peer.methods).toEqual(["runAutomation"]);
       expect(peer.state.threads).toEqual([]);
     } finally {
       await peer.close();
     }
   },
 );
-
-const methods = (peer: { calls: { call: { method: string } }[] }) =>
-  peer.calls.map(({ call }) => call.method);
 
 /** `rook ask --thread THREAD --id id`, a follow-up, observed without a deadline. */
 const followUp = (peer: Awaited<ReturnType<typeof fakePeer>>, id: string, ...flags: string[]) =>
@@ -430,7 +430,7 @@ it("a repeated --id whose message a stop skipped settles stopped at once", async
     const result = await followUp(peer, id).result;
     expect(result, result.stderr).toMatchObject({ code: 6, signal: null, stdout: "" });
     expect(result.stderr).toContain("stopped: the message was skipped before it ran");
-    expect(methods(peer)).toEqual(["submitMessage", "inspectSubmission"]);
+    expect(peer.methods).toEqual(["submitMessage", "inspectSubmission"]);
   } finally {
     await peer.close();
   }
@@ -441,7 +441,7 @@ it("a follow-up that fails before its message is added reports its own error, no
   try {
     const id = randomUUID();
     const pending = followUp(peer, id, "--json");
-    await expect.poll(() => methods(peer)).toContain("inspectSubmission");
+    await pending.waitForCall("inspectSubmission");
     peer.submissions.set(id, { status: "error", error: "The model is unavailable." });
     const result = await pending.result;
     expect(result, result.stderr).toMatchObject({ code: 1, signal: null });
@@ -462,7 +462,7 @@ it.each([false, true])(
       running(peer);
       const id = randomUUID();
       const pending = followUp(peer, id, "--json");
-      await expect.poll(() => peer.conversations.size).toBe(1);
+      await pending.nextConversation();
       // The turn ahead of it, its own, then a later message's, each started
       // as Think starts one: the transcript with its user message comes first.
       peer.stream(["Earlier."]);
@@ -502,7 +502,7 @@ it("a follow-up to a Rook without inspectSubmission follows the thread", async (
   try {
     running(peer);
     const pending = followUp(peer, randomUUID());
-    await expect.poll(() => methods(peer)).toContain("inspectSubmission");
+    await pending.waitForCall("inspectSubmission");
     peer.state.threads = peer.state.threads.map((thread) => ({
       ...thread,
       status: "idle",
@@ -512,8 +512,8 @@ it("a follow-up to a Rook without inspectSubmission follows the thread", async (
     const result = await pending.result;
     expect(result, result.stderr).toMatchObject({ code: 0, signal: null, stdout: "Finished.\n" });
     // Asked once per command, not once per poll.
-    expect(methods(peer).filter((method) => method === "inspectSubmission")).toHaveLength(1);
-    expect(methods(peer).at(-1)).toBe("turnOutcome");
+    expect(peer.methods.filter((method) => method === "inspectSubmission")).toHaveLength(1);
+    expect(peer.methods.at(-1)).toBe("turnOutcome");
   } finally {
     await peer.close();
   }
@@ -522,10 +522,12 @@ it("a follow-up to a Rook without inspectSubmission follows the thread", async (
 it("a detached ask says whether its message started, queued or was already submitted", async () => {
   const peer = await fakePeer({ threads: [] });
   try {
-    const fresh = await peer.start("ask", "hello", "--detach").result;
+    const command = peer.start("ask", "hello", "--detach");
+    const { call } = await command.waitForCall("startThread");
+    const fresh = await command.result;
     expect(fresh, fresh.stderr).toMatchObject({ code: 0, signal: null });
     expect(fresh.stderr).toContain("the message started\n");
-    const [minted] = peer.calls[0]!.call.args;
+    const [minted] = call.args;
     expect(fresh.stdout).toBe(`${String(minted)}\n`);
   } finally {
     await peer.close();
@@ -562,8 +564,9 @@ it("a first ask whose turn fails reports failed with Rook's error", async () => 
     };
     peer.state.threads = [];
     const pending = peer.start("ask", "hello", "--id", id, "--json", "--timeout", "10s");
-    await expect.poll(() => methods(peer)).toEqual(["startThread"]);
-    await expect.poll(() => peer.conversations.size).toBe(1);
+    await pending.waitForCall("startThread");
+    expect(peer.methods).toEqual(["startThread"]);
+    const socket = await pending.nextConversation();
     await roster("running");
     const frame: OutgoingMessage = {
       type: MessageType.CF_AGENT_USE_CHAT_RESPONSE,
@@ -572,7 +575,7 @@ it("a first ask whose turn fails reports failed with Rook's error", async () => 
       error: true,
       body: failure,
     };
-    for (const socket of peer.conversations) socket.send(JSON.stringify(frame));
+    socket.send(JSON.stringify(frame));
     await roster("error");
     const result = await pending.result;
     expect(result, result.stderr).toMatchObject({ code: 1, signal: null });

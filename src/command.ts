@@ -31,7 +31,7 @@ export class CommandError extends Data.TaggedError("CommandError")<{
   static failed(message: string, cause?: unknown) {
     return new CommandError({ code: EXIT.failed, message, cause });
   }
-  get [Runtime.errorExitCode]() {
+  override get [Runtime.errorExitCode]() {
     return this.code;
   }
 }

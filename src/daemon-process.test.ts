@@ -18,6 +18,7 @@ import {
   standIn,
   standInProfile,
   stopServe,
+  waitForServe,
 } from "./testing/daemon";
 import { HOSTS_PATH, SERVE_HEADER } from "./serve";
 import { fakePeer, opened } from "./testing/peer";
@@ -77,10 +78,12 @@ it.concurrent(
 
 it.concurrent("uses a newer daemon and signals nothing", async ({ expect, task }) => {
   // The pid the newer stand-in advertises: a process this test owns.
-  const owned = spawn(process.execPath, ["-e", "setInterval(() => {}, 60_000)"], {
-    stdio: "ignore",
+  const owned = sleeper();
+  const peer = await fakePeer({
+    version: "999.0.0",
+    pid: () => sleeperPid(owned),
+    timeout: task.timeout,
   });
-  const peer = await fakePeer({ version: "999.0.0", pid: () => owned.pid!, timeout: task.timeout });
   try {
     const result = await peer.start("ls", "--json").result;
     expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
@@ -133,11 +136,7 @@ it.concurrent(
     const first = standInProfile(port, "first-profile");
     let second: ReturnType<typeof standInProfile> | undefined;
     try {
-      // Ten other tests spawn their processes beside this one, so serve can
-      // take longer than a poll's default second to start.
-      await expect
-        .poll(() => serve.stderr, { timeout: DAEMON_TEST_MS / 2 })
-        .toContain("listening on");
+      await waitForServe(serve);
       const token = await daemon.token();
       const hosts = () =>
         fetch(`http://127.0.0.1:${port}/hosts`, { headers: { authorization: `Bearer ${token}` } })
@@ -202,15 +201,18 @@ it.concurrent.for([true, false])(
       const stderr = results.map((result) => result.stderr);
       if (installed) {
         for (const result of results) expect(result, result.stderr).toMatchObject({ code: 0 });
-        expect(stderr.filter((text) => text.includes("opened Chrome profile me@example.com")))
-          .toHaveLength(1);
-        expect(stderr.filter((text) => text.includes("another rook is opening Chrome")))
-          .toHaveLength(3);
+        expect(
+          stderr.filter((text) => text.includes("opened Chrome profile me@example.com")),
+        ).toHaveLength(1);
+        expect(
+          stderr.filter((text) => text.includes("another rook is opening Chrome")),
+        ).toHaveLength(3);
       } else {
         for (const result of results) expect(result, result.stderr).toMatchObject({ code: 5 });
         expect(stderr.filter((text) => text.includes(". Opened https://"))).toHaveLength(1);
-        expect(stderr.filter((text) => text.includes("Another rook opened https://")))
-          .toHaveLength(3);
+        expect(stderr.filter((text) => text.includes("Another rook opened https://"))).toHaveLength(
+          3,
+        );
       }
     } finally {
       profile?.close();
@@ -221,6 +223,11 @@ it.concurrent.for([true, false])(
 );
 
 /** A process the test owns, for a stand-in daemon to advertise as its pid. */
+function sleeperPid(child: ChildProcess | undefined) {
+  if (!child?.pid) throw new Error("The test process did not start");
+  return child.pid;
+}
+
 const sleeper = () =>
   spawn(process.execPath, ["-e", "setInterval(() => {}, 60_000)"], { stdio: "ignore" });
 
@@ -253,7 +260,7 @@ it.each<
   const requests: string[] = [];
   const server = await standIn((request, response) => {
     requests.push(request.url ?? "");
-    respond(response, owned.pid!);
+    respond(response, sleeperPid(owned));
   });
   const daemon = await daemonHome();
   try {
@@ -282,7 +289,7 @@ it("gives up after three stops when an older rook serve keeps coming back", asyn
     child.once("exit", () => ended || next());
   };
   next();
-  const peer = await fakePeer({ version: "0.0.1", pid: () => sleepers.at(-1)!.pid! });
+  const peer = await fakePeer({ version: "0.0.1", pid: () => sleeperPid(sleepers.at(-1)) });
   try {
     const result = await peer.start("ls").result;
     const port = new URL(peer.origin).port;

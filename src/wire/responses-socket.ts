@@ -51,12 +51,12 @@ type Item = z.infer<typeof itemsSchema>[number];
 // What ChatGPT holds for this socket: the last request and the items it returned.
 type Previous = { request: RequestBody; output: Item[]; responseId: string };
 type Conversation = {
-  socket: Promise<ResponsesSocket | undefined>;
+  readonly socket: Promise<ResponsesSocket | undefined>;
   // The ChatGPT account the socket authenticated as; another one needs its own
   // socket. A refreshed token keeps it: the socket is already authenticated.
   account: string | null;
   busy: boolean;
-  previous?: Previous;
+  previous: Previous | undefined;
 };
 
 /**
@@ -99,8 +99,7 @@ export function responsesOverWebSocket(
     const handshake = new Headers(headers);
     handshake.delete("content-type");
     handshake.set("openai-beta", WEBSOCKET_BETA);
-    const conversation: Conversation = { socket: Promise.resolve(undefined), account, busy: false };
-    conversation.socket = connect(url.replace(/^http/u, "ws"), handshake, signal).then(
+    const pending = connect(url.replace(/^http/u, "ws"), handshake, signal).then(
       (socket) => {
         if (!socket) {
           if (signal.aborted) {
@@ -115,7 +114,12 @@ export function responsesOverWebSocket(
       (error: Error) =>
         refused(sessionId, conversation, `WebSocket connect failed: ${error.message}`),
     );
-    const pending = conversation.socket;
+    const conversation: Conversation = {
+      socket: pending,
+      account,
+      busy: false,
+      previous: undefined,
+    };
     connections.add(pending);
     void pending.then((socket) => {
       if (!socket || socket.readyState === WebSocket.CLOSED) connections.delete(pending);
@@ -403,11 +407,11 @@ function replayed(item: Item | undefined) {
   const rest = Object.fromEntries(
     Object.entries(fields).filter(([, value]) => !Array.isArray(value) || value.length > 0),
   );
-  const { type, content, ...message } = rest;
+  const { type, ...message } = rest;
   if (type !== undefined && type !== "message") return rest;
-  const parts = itemsSchema.safeParse(content).data;
+  const parts = itemsSchema.safeParse(message.content).data;
   const texts = parts?.map((part) => outputTextSchema.safeParse(part).data?.text);
-  if (!texts?.every((text) => text !== undefined)) return { ...message, content };
+  if (!texts?.every((text) => text !== undefined)) return message;
   return { ...message, content: texts.join("") };
 }
 

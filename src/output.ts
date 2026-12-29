@@ -71,7 +71,7 @@ export class OutputError extends Data.TaggedError("OutputError")<{
   readonly message: string;
   readonly cause: unknown;
 }> {
-  readonly [Runtime.errorExitCode] = EXIT.failed;
+  override readonly [Runtime.errorExitCode] = EXIT.failed;
 }
 
 type Write = Effect.Effect<void, OutputError>;
@@ -122,7 +122,9 @@ export class CliSession extends Context.Service<
       const write = (sink: "stdout" | "stderr") => (text: string) =>
         Stream.make(text).pipe(
           Stream.run(stdio[sink]()),
-          Effect.mapError((cause) => new OutputError({ message: `could not write ${sink}`, cause })),
+          Effect.mapError(
+            (cause) => new OutputError({ message: `could not write ${sink}`, cause }),
+          ),
         );
       const stdout = write("stdout");
       const stderr = write("stderr");

@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { closeSync, constants, openSync, writeSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { MODEL_FILE, modelConfigSchema, type ModelConfig } from "./model-settings";
 import { fakePeer, PROFILE, THREAD } from "./testing/peer";
 
@@ -22,12 +22,13 @@ it("validates a candidate privately, then merges settings changed while its prob
       "--model",
       "candidate-model",
     );
-    await expect.poll(() => peer.probes.length).toBe(1);
+    const probe = await running.waitForProbe();
+    expect(peer.probes).toHaveLength(1);
     expect(await readFile(file, "utf8")).toBe(original);
     expect(peer.calls).toEqual([]);
     // serve sends it to the candidate, which no model.json names yet.
-    expect(peer.probes[0].upstream).toMatchObject({ kind: "url", baseUrl: peer.candidate });
-    expect(peer.probes[0].body).toMatchObject({
+    expect(probe.upstream).toMatchObject({ kind: "url", baseUrl: peer.candidate });
+    expect(probe.body).toMatchObject({
       model: "candidate-model",
       messages: [{ role: "user", content: "Reply with the word ready." }],
     });
@@ -42,7 +43,7 @@ it("validates a candidate privately, then merges settings changed while its prob
         }),
       ),
     );
-    peer.probes[0].response.writeHead(200, { "content-type": "application/json" }).end("{}");
+    probe.response.writeHead(200, { "content-type": "application/json" }).end("{}");
     const result = await running.result;
     expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
     const saved = modelConfigSchema.parse(JSON.parse(await readFile(file, "utf8")));
@@ -52,7 +53,7 @@ it("validates a candidate privately, then merges settings changed while its prob
       default: { upstream: "url", model: "candidate-model" },
       off: ["other-profile"],
     });
-    expect(peer.calls.map(({ call }) => call.method)).toEqual(["setOpenAiCompatibleModelSource"]);
+    expect(peer.methods).toEqual(["setOpenAiCompatibleModelSource"]);
   } finally {
     await peer.close();
   }
@@ -74,8 +75,9 @@ it.each(["failure", "interrupt"] as const)(
         "--model",
         "candidate-model",
       );
-      await expect.poll(() => peer.probes.length).toBe(1);
-      if (mode === "failure") peer.probes[0].response.writeHead(401).end("candidate refused");
+      const probe = await running.waitForProbe();
+      expect(peer.probes).toHaveLength(1);
+      if (mode === "failure") probe.response.writeHead(401).end("candidate refused");
       else running.child.kill("SIGTERM");
       const result = await running.result;
       expect(result, result.stderr).toMatchObject({
@@ -84,7 +86,7 @@ it.each(["failure", "interrupt"] as const)(
       });
       expect(await readFile(file, "utf8")).toBe(original);
       expect(peer.calls).toEqual([]);
-      await expect.poll(() => peer.probes[0].response.destroyed).toBe(true);
+      await expect.poll(() => probe.response.destroyed).toBe(true);
     } finally {
       await peer.close();
     }
@@ -180,11 +182,12 @@ it.each(["chosen model", "managed policy"] as const)(
           modelId: "managed",
         };
       await peer.publishState();
+      assert.isDefined(writer);
       writeSync(
-        writer!,
+        writer,
         'model_provider = "corp"\nmodel = "candidate"\n[model_providers.corp]\nbase_url = "https://candidate.example/v1"\n',
       );
-      closeSync(writer!);
+      closeSync(writer);
       writer = undefined;
       const result = await running.result;
       expect(result, result.stderr).toMatchObject({ code: 0, signal: null });

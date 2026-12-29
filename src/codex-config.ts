@@ -116,12 +116,12 @@ export const codexConfig = Effect.gen(function* () {
   const active =
     config.profile !== undefined && Object.hasOwn(config.profiles, config.profile)
       ? config.profiles[config.profile]
-      : {};
+      : undefined;
   return {
     config,
-    provider: active.model_provider ?? config.model_provider ?? "openai",
-    model: active.model ?? config.model,
-    effort: active.model_reasoning_effort ?? config.model_reasoning_effort,
+    provider: active?.model_provider ?? config.model_provider ?? "openai",
+    model: active?.model ?? config.model,
+    effort: active?.model_reasoning_effort ?? config.model_reasoning_effort,
   };
 });
 

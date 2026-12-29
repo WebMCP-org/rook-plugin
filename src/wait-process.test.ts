@@ -40,7 +40,7 @@ it.each([
         exit: code,
         thread: THREAD,
       });
-      expect(peer.calls.map(({ call }) => call.method)).toEqual(["turnOutcome"]);
+      expect(peer.methods).toEqual(["turnOutcome"]);
       await expect.poll(() => peer.disconnected).toBe(2);
     } finally {
       await peer.close();
@@ -93,7 +93,8 @@ it.each([
     const peer = await fakePeer({ outcome: "held" });
     try {
       const running = peer.start("wait", THREAD, "--json", "--timeout", "0");
-      await expect.poll(() => peer.calls.length).toBe(1);
+      await running.waitForCall("turnOutcome");
+      expect(peer.calls).toHaveLength(1);
       running.child.kill(signal);
       const result = await running.result;
       expect(result, result.stderr).toMatchObject({ code, signal: null });
@@ -102,7 +103,7 @@ it.each([
         status: "running",
         exit: code,
       });
-      expect(peer.calls.map(({ call }) => call.method)).toEqual(["turnOutcome"]);
+      expect(peer.methods).toEqual(["turnOutcome"]);
       await expect.poll(() => peer.disconnected).toBe(2);
     } finally {
       await peer.close();
@@ -114,11 +115,12 @@ it("timeout zero waits for a delayed greeting and outcome", async () => {
   const peer = await fakePeer({ greeting: "held", outcome: "held" });
   try {
     const running = peer.start("wait", THREAD, "--json", "--timeout", "0");
-    await expect.poll(() => peer.conversations.size).toBe(1);
+    await running.nextConversation();
     expect(running.child.exitCode).toBeNull();
     expect(peer.calls).toEqual([]);
     peer.greet();
-    await expect.poll(() => peer.calls.length).toBe(1);
+    await running.waitForCall("turnOutcome");
+    expect(peer.calls).toHaveLength(1);
     expect(running.child.exitCode).toBeNull();
     peer.respond("turnOutcome", "completed");
     const result = await running.result;
@@ -243,7 +245,7 @@ it.each(["resume", "none"] as const)(
         stdout: `## you\n\nhello\n\n## rook\n\nFinished.\n\n## rook\n\n· execute output-error: ${"x".repeat(200)}\n\n`,
         stderr: `still running: rook wait ${THREAD}   stop: rook stop ${THREAD}\n`,
       });
-      expect(methodsOf(peer)).toEqual(["getMessages", "turnOutcome"]);
+      expect(peer.methods).toEqual(["getMessages", "turnOutcome"]);
     } finally {
       await peer.close();
     }
@@ -411,6 +413,3 @@ it("reads a bare --timeout number as seconds", async () => {
     await peer.close();
   }
 });
-
-const methodsOf = (peer: { calls: { call: { method: string } }[] }) =>
-  peer.calls.map(({ call }) => call.method);

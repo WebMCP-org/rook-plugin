@@ -158,9 +158,9 @@ export type RookDirectory = {
     stdin: string,
   ): Promise<{ stdout: string; stderr: string; exitCode: number }>;
   /** Null clears the endpoint, back to the ChatGPT sign-in. */
-  setOpenAiCompatibleModelSource(
+  setOpenAiCompatibleModelSource: (
     input: OpenAiCompatibleModelInput | null,
-  ): Promise<RookModelSource>;
+  ) => Promise<RookModelSource>;
 };
 
 // ── A conversation Agent: one per thread ────────────────────────────────────

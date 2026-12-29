@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { Effect, Exit, Scope } from "effect";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, assert, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
 import { testModel } from "./model-probe";
@@ -148,14 +148,16 @@ describe("a url upstream's headers", () => {
       "refreshed-1",
       "refreshed-2",
     ]);
-    expect(upstream.seen[0]).toMatchObject({
+    const [first] = upstream.seen;
+    assert(first);
+    expect(first).toMatchObject({
       headers: { "x-team": "rook", authorization: "Bearer key-1" },
     });
-    const target = new URL(upstream.seen[0].url, upstream.origin);
+    const target = new URL(first.url, upstream.origin);
     expect(target.pathname).toBe("/v1/chat/completions");
     expect(target.searchParams.getAll("api-version")).toEqual(["2026-01-01"]);
     expect(target.searchParams.getAll("trace")).toEqual(["1"]);
-    expect(upstream.seen[0].headers).not.toHaveProperty("x-trace");
+    expect(first.headers).not.toHaveProperty("x-trace");
 
     await call("timed");
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -163,7 +165,7 @@ describe("a url upstream's headers", () => {
     const timed = upstream.seen.slice(4);
     expect(timed.map(({ headers }) => headers["x-token"])).toEqual(["timed-1", "timed-2"]);
     // serve's own token stays with serve.
-    expect(timed[0].headers).not.toHaveProperty("authorization");
+    for (const { headers } of timed) expect(headers).not.toHaveProperty("authorization");
   });
 
   it("runs a header command once for concurrent calls after its ttl or a 401", async () => {
@@ -286,9 +288,11 @@ describe.each(["ws", "http"] as const)("a Responses url upstream over %s", (tran
     const expected = { url: "/v1/responses?api-version=2026-01-01", authorization: "Bearer corp" };
     if (transport === "ws") {
       expect(upstream.handshakes.map(over)).toEqual([expected]);
-      expect(upstream.handshakes[0].headers).toMatchObject({
-        "session-id": "thread-1",
-        "openai-beta": "responses_websockets=2026-02-06",
+      expect(upstream.handshakes[0]).toMatchObject({
+        headers: {
+          "session-id": "thread-1",
+          "openai-beta": "responses_websockets=2026-02-06",
+        },
       });
       expect(upstream.messages).toEqual([{ type: "response.create", model: "m", input: [] }]);
       expect(upstream.seen.map(over)).toEqual([expected]);
@@ -339,7 +343,9 @@ describe("rook model's test request", () => {
       [200, sse("response.created")],
     ];
     const upstream = await listen((_seen, response, n) => {
-      const [status, body] = answers[n - 1];
+      const answer = answers[n - 1];
+      assert(answer);
+      const [status, body] = answer;
       response.writeHead(status, { "content-type": "text/event-stream" });
       response.end(body);
     });
@@ -368,7 +374,9 @@ describe("rook model's test request", () => {
     );
     await expect(test()).rejects.toThrow("corp-model is not available to this account");
     await expect(test()).rejects.toThrow("ended its stream before the response finished");
-    expect(bodyOf(upstream.seen[0])).toEqual({
+    const [first] = upstream.seen;
+    assert(first);
+    expect(bodyOf(first)).toEqual({
       model: "corp-model",
       input: [
         { role: "user", content: [{ type: "input_text", text: "Reply with the word ready." }] },
@@ -397,7 +405,9 @@ describe("rook model's test request", () => {
       );
     await test(chosen);
     expect(upstream.seen.map(({ url }) => url)).toEqual(["/v1/chat/completions"]);
-    expect(bodyOf(upstream.seen[0])).toEqual({
+    const [first] = upstream.seen;
+    assert(first);
+    expect(bodyOf(first)).toEqual({
       model: "corp-model",
       messages: [{ role: "user", content: "Reply with the word ready." }],
       reasoning_effort: "low",

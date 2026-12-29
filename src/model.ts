@@ -100,9 +100,9 @@ const describeChoice = ({ upstream, model, effort }: Choice) =>
 
 function selectionFromConfig(config: ModelConfig): Selection | undefined {
   const choice = config.default;
-  return choice && Object.hasOwn(config.upstreams, choice.upstream)
-    ? { upstream: config.upstreams[choice.upstream], choice }
-    : undefined;
+  if (!choice || !Object.hasOwn(config.upstreams, choice.upstream)) return undefined;
+  const upstream = config.upstreams[choice.upstream];
+  return upstream && { upstream, choice };
 }
 
 /** `Name<separator>rest`, both sides trimmed, with a name. */

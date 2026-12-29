@@ -133,7 +133,7 @@ it.each([
   expect(result).toMatchObject({ code: 2, signal: null, stderr: "" });
   const lines = result.stdout.trim().split("\n");
   expect(lines).toHaveLength(1);
-  expect(errorEvent.safeParse(JSON.parse(lines[0]!)).success).toBe(true);
+  expect(errorEvent.safeParse(JSON.parse(result.stdout)).success).toBe(true);
 });
 
 it("describes model configuration through the declarative command help without probing", async () => {

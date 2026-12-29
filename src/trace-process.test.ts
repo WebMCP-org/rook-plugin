@@ -1,7 +1,7 @@
 // The CLI's own spans: the packed rook against the fake peer, exporting to an
 // in-process collector the test owns.
 import type { IncomingMessage } from "node:http";
-import { afterEach, expect, it, vi } from "vitest";
+import { assert, afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { fakePeer, submissionParent } from "./testing/peer";
 import { standIn } from "./testing/daemon";
@@ -67,11 +67,13 @@ async function run() {
     const started = performance.now();
     const running = peer.start("run", "/automations/example.ts", "--json");
     let stdoutEnded = Infinity;
-    running.child.stdout!.once("end", () => {
+    assert(running.child.stdout);
+    running.child.stdout.once("end", () => {
       stdoutEnded = performance.now();
     });
-    await expect.poll(() => peer.calls.map(({ call }) => call.method)).toEqual(["runAutomation"]);
-    await expect.poll(() => peer.conversations.size).toBe(1);
+    await running.waitForCall("runAutomation");
+    expect(peer.methods).toEqual(["runAutomation"]);
+    await running.nextConversation();
     peer.finishExecution({ executionId: "execution", files: [], logs: [], result: "done" });
     const result = await running.result;
     const exited = performance.now();
@@ -100,9 +102,10 @@ it("run exports its span under the caller's, and Rook's trace hangs from it", as
     expect(otlp.posts.map(({ contentType }) => contentType)).toEqual(["application/json"]);
     const exported = spans(otlp.posts);
     const span = exported.find(({ name }) => name === "rook.run");
+    assert(span);
     expect(span).toMatchObject({ traceId: TRACE, parentSpanId: CALLER });
     const [sent] = traced.calls.map(submissionParent);
-    expect(sent).toBe(`00-${TRACE}-${span!.spanId}-01`);
+    expect(sent).toBe(`00-${TRACE}-${span.spanId}-01`);
     // A traced run removes its thread like any other; Rook delivers the
     // conversation's pending telemetry before deleting it.
     expect(traced.calls.map(({ method }) => method)).toEqual(["runAutomation", "deleteThread"]);
@@ -117,11 +120,13 @@ it("exports protobuf when no protocol is set", async () => {
   const peer = await fakePeer({ threads: [] });
   try {
     exporting(otlp.endpoint);
-    const result = await peer.start("ask", "hello", "--detach").result;
+    const command = peer.start("ask", "hello", "--detach");
+    const { call } = await command.waitForCall("startThread");
+    const result = await command.result;
     expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
     expect(otlp.posts.map(({ contentType }) => contentType)).toEqual(["application/x-protobuf"]);
     // Without a caller, Rook's spans join the trace the CLI's span starts.
-    expect(submissionParent(peer.calls[0]!.call)).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(submissionParent(call)).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
   } finally {
     await peer.close();
     await otlp.close();
@@ -202,9 +207,11 @@ it.each([
     vi.stubEnv("OTEL_EXPORTER_OTLP_ENDPOINT", otlp.endpoint);
     vi.stubEnv("TRACEPARENT", TRACEPARENT);
     for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
-    const result = await peer.start("ask", "hello", "--detach").result;
+    const command = peer.start("ask", "hello", "--detach");
+    const { call } = await command.waitForCall("startThread");
+    const result = await command.result;
     expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
-    expect(submissionParent(peer.calls[0]!.call)).toBe(process.env.TRACEPARENT);
+    expect(submissionParent(call)).toBe(process.env.TRACEPARENT);
     expect(otlp.posts).toEqual([]);
   } finally {
     await peer.close();

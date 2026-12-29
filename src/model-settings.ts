@@ -91,7 +91,7 @@ export class SettingsError extends Data.TaggedError("SettingsError")<{
   path: string;
   cause: unknown;
 }> {
-  readonly [Runtime.errorExitCode] = EXIT.failed;
+  override readonly [Runtime.errorExitCode] = EXIT.failed;
   override get message() {
     return `${this.operation} ${this.path}: ${String(this.cause)}`;
   }

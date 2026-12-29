@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Clock, Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { z } from "zod";
 import {
@@ -292,7 +292,9 @@ describe("scopedLocalRelay", () => {
         headers: { authorization: `Bearer ${TOKEN}` },
       });
       expect(await listed.json()).toEqual([{ id: "work" }]);
-      const [version, pid, startedAt] = listed.headers.get(SERVE_HEADER)!.split(" ");
+      const header = listed.headers.get(SERVE_HEADER);
+      assert(header);
+      const [version, pid, startedAt] = header.split(" ");
       expect([version, pid]).toEqual([packageJson.version, String(process.pid)]);
       expect(Number(startedAt)).toBeGreaterThanOrEqual(before);
       expect(Number(startedAt)).toBeLessThanOrEqual(Date.now());
@@ -362,9 +364,10 @@ describe("relay lifetime", () => {
           control.close();
           await controlClosed;
         }
-        const webClosed = new Promise<void>((resolve) => web!.once("close", () => resolve()));
+        const webClosed = Promise.withResolvers<void>();
+        web.once("close", () => webClosed.resolve());
         controller.abort();
-        await Promise.all([running, controlClosed, webClosed]);
+        await Promise.all([running, controlClosed, webClosed.promise]);
         await Effect.runPromise(
           Effect.scoped(
             testRelay({

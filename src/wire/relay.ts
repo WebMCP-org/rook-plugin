@@ -163,9 +163,9 @@ export function parseSubprotocolHeader(header: string | null): string[] {
 
 /** The value offered under `prefix`, if exactly one entry carries it. */
 export function decodePrefixedProtocol(entries: string[], prefix: string): string | null {
-  const matches = entries.filter((entry) => entry.startsWith(prefix));
-  if (matches.length !== 1) return null;
-  const padded = matches[0].slice(prefix.length).replaceAll("-", "+").replaceAll("_", "/");
+  const [match, duplicate] = entries.filter((entry) => entry.startsWith(prefix));
+  if (match === undefined || duplicate !== undefined) return null;
+  const padded = match.slice(prefix.length).replaceAll("-", "+").replaceAll("_", "/");
   try {
     const decoded = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
     return decoded.length > 0 ? decoded : null;

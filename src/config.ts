@@ -21,7 +21,7 @@ export class ConfigError extends Data.TaggedError("RookConfigError")<{
   readonly message: string;
   readonly cause: unknown;
 }> {
-  readonly [Runtime.errorExitCode] = EXIT.failed;
+  override readonly [Runtime.errorExitCode] = EXIT.failed;
 }
 
 /** Process facts are captured once. Paths and environment reads do not leak

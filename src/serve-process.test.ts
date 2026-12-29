@@ -4,7 +4,14 @@ import { rm } from "node:fs/promises";
 import type { IncomingHttpHeaders } from "node:http";
 import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { daemonHome, freePort, standIn, standInProfile, stopServe } from "./testing/daemon";
+import {
+  daemonHome,
+  freePort,
+  standIn,
+  standInProfile,
+  stopServe,
+  waitForServe,
+} from "./testing/daemon";
 import { rookHome, spawnRook, TOKEN } from "./testing/peer";
 import { ROOK_EXTENSION_IDS } from "./wire/contracts";
 import {
@@ -20,10 +27,8 @@ it("serve handles SIGTERM while a profile tunnel is still connecting", async () 
   const running = spawnRook(home, 0, ["serve"]);
   const sockets: WebSocket[] = [];
   try {
-    await expect.poll(() => running.stderr).toMatch(/listening on http:\/\/127\.0\.0\.1:\d+/u);
-    const base = /listening on (http:\/\/127\.0\.0\.1:\d+)/u
-      .exec(running.stderr)![1]
-      .replace("http:", "ws:");
+    const origin = await waitForServe(running);
+    const base = origin.replace("http:", "ws:");
     const control = new WebSocket(
       `${base}${CONTROL_PATH}`,
       [CONTROL_SUBPROTOCOL, encodeLocalHostProtocol("work")],
@@ -67,7 +72,7 @@ it("a second serve on a taken port exits with one line", async () => {
   const port = await freePort();
   const first = daemon.start(port, "serve");
   try {
-    await expect.poll(() => first.stderr).toContain("listening on");
+    await waitForServe(first);
     const second = await daemon.start(port, "serve").result;
     expect(second).toMatchObject({
       code: 5,
@@ -97,7 +102,7 @@ it("rook model's test request is sent by rook serve, from its environment and wi
   const serve = daemon.start(port, "serve");
   const profile = standInProfile(port, "model-profile");
   try {
-    await expect.poll(() => serve.stderr).toContain("listening on");
+    await waitForServe(serve);
     vi.stubEnv("ROOK_TEST_MODEL_KEY", "from-cli");
     vi.stubEnv("TRACEPARENT", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01");
     const result = await daemon.start(
@@ -117,14 +122,15 @@ it("rook model's test request is sent by rook serve, from its environment and wi
     expect(result.stdout).toBe("model-pr\tuses url corp-model\n");
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ authorization: "Bearer from-serve" });
-    expect(Object.keys(seen[0])).not.toContain("traceparent");
-    expect(Object.keys(seen[0])).not.toContain("b3");
+    expect(seen[0]).not.toHaveProperty("traceparent");
+    expect(seen[0]).not.toHaveProperty("b3");
     expect(await daemon.opened()).toBe("");
   } finally {
     vi.unstubAllEnvs();
     profile.close();
     await stopServe(port, await daemon.token().catch(() => ""));
-    if (serve.child.exitCode === null && serve.child.signalCode === null) serve.child.kill("SIGKILL");
+    if (serve.child.exitCode === null && serve.child.signalCode === null)
+      serve.child.kill("SIGKILL");
     await serve.result;
     await upstream.close();
     await rm(daemon.home, { recursive: true, force: true });
