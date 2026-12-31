@@ -71,6 +71,32 @@ rook run /automations/page-info.ts --args '{"url":"https://example.com/"}'
 ```
 
 - stdout is the returned value as JSON; stderr has `execution <id>`, the `console.log` lines and saved file paths. A throw or type error reports failure. `rook stop <thread>` reports a stopped run.
-- Globals: `browser`, `workspace`, `ai`, `mcp`, `human` and more. `browser.getTab({ url })` returns `{ page, tabId }`, a Playwright page in the user's Chrome; it reuses a tab at that URL or opens one without waiting for load.
+- Globals: `browser`, `workspace`, `ai`, `mcp`, `secrets`, `human` and more. `browser.getTab({ url })` returns `{ page, tabId }`, a Playwright page in the user's Chrome; it reuses a tab at that URL or opens one without waiting for load.
 - A run without `--thread <id>` gets a thread of its own, removed once the run ends; its record stays under `/executions`.
 - `rook run` waits for completion unless you set `--timeout`. If the wait expires, follow the trace path on stderr for the status, result and logs. An early timeout can precede the trace ID. The thread remains available to `rook stop <thread>`. Use `rook wait` only for prompt turns.
+
+## Sign-ins and secrets
+
+Rook uses its Chrome profile's own sign-ins, so a site, API or MCP server behind the browser's single sign-on needs nothing from you. For a token or key this machine holds, pipe it in: a prompt keeps it in the thread, and `--args` shows it in the process list.
+
+```bash
+rook bash 'cat > /automations/put-secret.ts' <<'TS'
+export default async function run(args: { site: string; label: string }) {
+  const value = (await workspace.readFile({ path: "/tmp/secret" })).trim();
+  await workspace.rm({ path: "/tmp/secret" });
+  return secrets.put(args, value);
+}
+TS
+print-token | rook bash 'cat > /tmp/secret' && rook run /automations/put-secret.ts --args '{"site":"mcp.example.com","label":"token"}'
+rook ask "Connect https://mcp.example.com/mcp with the header Authorization: Bearer {{secret:mcp.example.com/token}}"
+```
+
+- The run prints the secret's handle, `{{secret:site/label}}`, which stands for the value in prompts and scripts. Rook does not know the secret is there until a prompt names the handle and what it opens; later threads then find it. Run the pipe again to replace the value. A script's `fetch` reads it on every request. An MCP connection keeps the value it was made with, so ask Rook to connect again.
+- `rook tools` lists the tools of connected MCP servers and `rook call` calls one without a prompt.
+- For an MCP server that wants AWS SigV4, keep a signing proxy running on this machine and ask Rook to connect `http://127.0.0.1:8000/mcp`. It signs with this machine's AWS sign-in, so Rook holds no key. Without a proxy, pipe in `aws configure export-credentials` and give Rook the handle, the region and the service, and it signs the requests itself.
+
+```bash
+# Closing its stdin stops it, hence /dev/null.
+npx -y supergateway --stdio "uvx mcp-proxy-for-aws-cli@latest https://…/mcp" \
+  --outputTransport streamableHttp --host 127.0.0.1 --port 8000 < /dev/null
+```
